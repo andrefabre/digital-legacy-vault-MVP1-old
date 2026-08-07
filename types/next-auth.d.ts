@@ -4,7 +4,6 @@ declare module 'next-auth' {
   interface User {
     id: string
     role: string
-    is_paid: boolean
     is_kyc_verified: boolean
     is_mfa_setup: boolean
   }
@@ -16,8 +15,7 @@ declare module 'next-auth' {
       email?: string | null
       image?: string | null
       role: string
-      is_paid: boolean
-      is_kyc_verified: boolean
+        is_kyc_verified: boolean
       is_mfa_setup: boolean
     }
   }
@@ -26,7 +24,6 @@ declare module 'next-auth' {
 declare module 'next-auth/jwt' {
   interface JWT {
     role: string
-    is_paid: boolean
     is_kyc_verified: boolean
     is_mfa_setup: boolean
   }

@@ -5,6 +5,7 @@ import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import Link from 'next/link';
 import Header from '../../components/Header';
+import { VaultEncryption, KeyManager, AssetPayload } from '../../lib/encryption';
 
 const assetTypes = [
   { value: "cryptocurrency", label: "Cryptocurrency Wallet" },
@@ -18,33 +19,27 @@ const assetTypes = [
   { value: "other", label: "Other Digital Asset" },
 ];
 
+interface DigitalAssetRecord {
+  id: string;
+  asset_name: string;
+  asset_type: string;
+  encrypted_instructions: string;
+  created_at: string;
+}
+
+interface DecryptedAsset extends DigitalAssetRecord {
+  decrypted: AssetPayload | null;
+}
+
 export default function MyAssetsPage() {
 
   const { data: session, status } = useSession();
   const router = useRouter();
-  const [assets, setAssets] = useState<any[]>([]);
+  const [assets, setAssets] = useState<DecryptedAsset[]>([]);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showDeleteId, setShowDeleteId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-
-  // Fetch assets from API
-  useEffect(() => {
-    async function fetchAssets() {
-      setLoading(true);
-      const res = await fetch('/api/assets');
-      if (res.ok) {
-        const data = await res.json();
-        setAssets(data);
-      }
-      setLoading(false);
-    }
-    fetchAssets();
-  }, []);
-
-  // Metrics: count assets per category
-  const metrics = assetTypes.map((type) => ({
-    ...type,
-    count: assets.filter((a) => a.category === type.value).length,
-  }));
+  const [error, setError] = useState('');
 
   useEffect(() => {
     if (status === "loading") return;
@@ -52,24 +47,63 @@ export default function MyAssetsPage() {
       router.push("/auth/signin");
       return;
     }
-    const hasCompletedOnboarding = session.user?.is_paid && session.user?.is_kyc_verified && session.user?.is_mfa_setup;
+    const hasCompletedOnboarding = session.user?.is_mfa_setup && session.user?.is_kyc_verified;
     if (!hasCompletedOnboarding) {
       router.push("/owner-vault?locked=assets");
       return;
     }
+
+    async function fetchAssets() {
+      setLoading(true);
+      try {
+        const res = await fetch('/api/assets');
+        if (!res.ok) {
+          setError('Failed to load assets');
+          setLoading(false);
+          return;
+        }
+        const data: DigitalAssetRecord[] = await res.json();
+        const key = session!.user.id ? KeyManager.retrieveKey(session!.user.id) : null;
+
+        const decryptedAssets: DecryptedAsset[] = data.map((asset) => {
+          if (!key) return { ...asset, decrypted: null };
+          try {
+            const plaintext = VaultEncryption.decrypt(asset.encrypted_instructions, key);
+            return { ...asset, decrypted: JSON.parse(plaintext) as AssetPayload };
+          } catch {
+            return { ...asset, decrypted: null };
+          }
+        });
+        setAssets(decryptedAssets);
+      } catch {
+        setError('Failed to load assets');
+      }
+      setLoading(false);
+    }
+    fetchAssets();
   }, [session, status, router]);
 
-  // Delete asset handler (mock, local only)
+  const metrics = assetTypes.map((type) => ({
+    ...type,
+    count: assets.filter((a) => a.asset_type === type.value).length,
+  }));
+
   const handleDelete = async (id: string) => {
-    // For demo, just remove locally
-    setAssets((prev) => prev.filter((a) => a.id !== id));
-    setShowDeleteId(null);
+    try {
+      const res = await fetch('/api/assets', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      });
+      if (res.ok) {
+        setAssets((prev) => prev.filter((a) => a.id !== id));
+      }
+    } finally {
+      setShowDeleteId(null);
+    }
   };
 
-  // Edit asset handler (mock)
-  const handleEdit = (id: string) => {
-    alert("Edit asset " + id);
-  };
+  const typeLabel = (value: string) => assetTypes.find((t) => t.value === value)?.label || value;
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -113,7 +147,12 @@ export default function MyAssetsPage() {
               <h1 className="text-2xl font-bold text-gray-900">My Digital Assets</h1>
                 <Link href="/add-asset" className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium" aria-label="Add a new digital asset">Add Asset</Link>
             </div>
-            {assets.length === 0 ? (
+            {error && (
+              <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">{error}</div>
+            )}
+            {loading ? (
+              <div className="text-center py-8 text-gray-500">Loading your assets...</div>
+            ) : assets.length === 0 ? (
               <div className="text-center py-8 text-gray-500">
                 <svg className="w-16 h-16 mx-auto mb-4 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -126,16 +165,42 @@ export default function MyAssetsPage() {
                 {assets.map((asset) => (
                   <div key={asset.id} className="bg-white rounded-lg shadow p-6 flex flex-col justify-between">
                     <div>
-                      <h3 className="text-lg font-semibold text-gray-900 mb-2">{asset.name}</h3>
-                      <p className="text-sm text-gray-600 mb-1">Type: <span className="font-medium text-blue-700">{asset.type}</span></p>
-                      <p className="text-sm text-gray-600 mb-2">Instructions: {asset.instructions}</p>
+                      <h3 className="text-lg font-semibold text-gray-900 mb-2">{asset.asset_name}</h3>
+                      <p className="text-sm text-gray-600 mb-2">Type: <span className="font-medium text-blue-700">{typeLabel(asset.asset_type)}</span></p>
+                      {asset.decrypted ? (
+                        <>
+                          {expandedId === asset.id ? (
+                            <div className="text-sm text-gray-600 space-y-2">
+                              {asset.decrypted.accountDetails && (
+                                <p><span className="font-medium">Account details:</span> {asset.decrypted.accountDetails}</p>
+                              )}
+                              <p className="whitespace-pre-wrap"><span className="font-medium">Instructions:</span> {asset.decrypted.accessInstructions}</p>
+                              <button
+                                className="text-blue-600 hover:text-blue-700 text-sm font-medium"
+                                onClick={() => setExpandedId(null)}
+                              >
+                                Hide
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              className="text-blue-600 hover:text-blue-700 text-sm font-medium"
+                              onClick={() => setExpandedId(asset.id)}
+                            >
+                              View instructions
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <p className="text-sm text-red-600">Unable to decrypt on this device — your vault key isn't available in this browser.</p>
+                      )}
                     </div>
                     <div className="flex items-center justify-end space-x-2 mt-4">
-                        <button
+                        <Link
+                          href={`/edit-asset/${asset.id}`}
                           className="px-3 py-1 bg-yellow-100 text-yellow-800 rounded hover:bg-yellow-200 text-sm font-medium"
-                          onClick={() => handleEdit(asset.id)}
                           aria-label={`Edit asset ${asset.asset_name}`}
-                        >Edit</button>
+                        >Edit</Link>
                       <button
                         className="px-3 py-1 bg-red-100 text-red-800 rounded hover:bg-red-200 text-sm font-medium"
                         onClick={() => setShowDeleteId(asset.id)}
@@ -165,7 +230,7 @@ export default function MyAssetsPage() {
             Secure your digital legacy with enterprise-grade encryption
           </p>
           <p className="text-gray-500 text-sm mt-2">
-            All asset instructions are protected by our K1+K2 two-key system
+            All asset instructions are encrypted with your own personal key
           </p>
         </div>
       </footer>

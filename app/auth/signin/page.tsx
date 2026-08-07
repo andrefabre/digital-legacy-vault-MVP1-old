@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { signIn, getSession } from 'next-auth/react'
+import { signIn } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 
@@ -30,24 +30,7 @@ export default function SignInPage() {
         return
       }
 
-      // Get the updated session to check user role
-      const session = await getSession()
-      const userRole = (session?.user as any)?.role
-
-      // Redirect based on role
-      switch (userRole) {
-        case 'Owner':
-          router.push('/owner-vault')
-          break
-        case 'Executor':
-          router.push('/executor-vault')
-          break
-        case 'Admin':
-          router.push('/admin-vault')
-          break
-        default:
-          router.push('/auth/setup-mfa')
-      }
+      router.push('/owner-vault')
     } catch (error) {
       setError('An error occurred. Please try again.')
       setLoading(false)

@@ -11,23 +11,18 @@ datasource db {
 }
 
 model User {
-  id                        String    @id @default(cuid())
-  email                     String    @unique
-  password                  String
-  role                      String    @default("Owner") // Owner, Executor, Admin
-  is_paid                   Boolean   @default(false)
-  is_kyc_verified          Boolean   @default(false)
-  is_mfa_setup             Boolean   @default(false)
-  keyComponentK2           String?   // The Executor's secret key component
-  release_key_K2_available Boolean   @default(false) // Global flag for Executor verification
-  mfa_secret               String?   // For TOTP MFA
-  created_at               DateTime  @default(now())
-  updated_at               DateTime  @updatedAt
+  id              String    @id @default(cuid())
+  email           String    @unique
+  password        String
+  role            String    @default("Owner")
+  is_kyc_verified Boolean   @default(false)
+  is_mfa_setup    Boolean   @default(false)
+  mfa_secret      String?   // For TOTP MFA
+  created_at      DateTime  @default(now())
+  updated_at      DateTime  @updatedAt
 
   // Relations
-  ownedAssets              DigitalAsset[]
-  executorNominations      ExecutorNomination[]
-  uploadedVerificationDocs VerificationDoc[]
+  ownedAssets     DigitalAsset[]
 
   @@map("users")
 }
@@ -36,7 +31,8 @@ model DigitalAsset {
   id                    String @id @default(cuid())
   owner_id              String
   asset_name            String
-  encrypted_instructions String // CRUCIAL: Stores the K1-encrypted data
+  asset_type            String
+  encrypted_instructions String // Encrypted client-side with the owner's key
   created_at            DateTime @default(now())
   updated_at            DateTime @updatedAt
 
@@ -44,33 +40,4 @@ model DigitalAsset {
   owner                 User   @relation(fields: [owner_id], references: [id], onDelete: Cascade)
 
   @@map("digital_assets")
-}
-
-model ExecutorNomination {
-  id             String   @id @default(cuid())
-  owner_id       String
-  executor_email String
-  status         String   @default("Pending") // Pending, Verified, AccessGranted
-  created_at     DateTime @default(now())
-  updated_at     DateTime @updatedAt
-
-  // Relations
-  owner          User     @relation(fields: [owner_id], references: [id], onDelete: Cascade)
-
-  @@map("executor_nominations")
-}
-
-model VerificationDoc {
-  id                String   @id @default(cuid())
-  type              String   // Executor_ID, Death_Cert, Probate
-  file_attachment   String   // File path or URL
-  status            String   @default("Pending") // Pending, Approved
-  uploaded_by_id    String
-  created_at        DateTime @default(now())
-  updated_at        DateTime @updatedAt
-
-  // Relations
-  uploaded_by       User     @relation(fields: [uploaded_by_id], references: [id], onDelete: Cascade)
-
-  @@map("verification_docs")
 }

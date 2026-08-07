@@ -1,24 +1,14 @@
 import Link from 'next/link'
 import { getServerSession } from 'next-auth'
 import { redirect } from 'next/navigation'
+import { authOptions } from '@/lib/auth-options'
 
 export default async function HomePage() {
-  const session = await getServerSession()
+  const session = await getServerSession(authOptions)
 
-  // If user is logged in, redirect to appropriate vault
+  // If user is logged in, go straight to their vault
   if (session) {
-    const userRole = (session.user as any)?.role
-    
-    switch (userRole) {
-      case 'Owner':
-        redirect('/owner-vault')
-      case 'Executor':
-        redirect('/executor-access')
-      case 'Admin':
-        redirect('/admin-panel')
-      default:
-        redirect('/auth/setup-mfa')
-    }
+    redirect('/owner-vault')
   }
 
   return (
@@ -145,8 +135,8 @@ export default async function HomePage() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
                 </svg>
               </div>
-              <h3 className="text-lg font-semibold text-gray-900 mb-2">Key Mechanism</h3>
-              <p className="text-gray-600 text-sm mb-4">Uses secure dual-access via K1+K2 keys.</p>
+              <h3 className="text-lg font-semibold text-gray-900 mb-2">Personal Key Encryption</h3>
+              <p className="text-gray-600 text-sm mb-4">Your instructions are encrypted with a key only you hold.</p>
               <Link href="#" className="text-blue-600 text-sm hover:underline">Learn more</Link>
             </div>
 
@@ -181,8 +171,8 @@ export default async function HomePage() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
                 </svg>
               </div>
-              <h3 className="text-lg font-semibold text-gray-900 mb-2">Two-Key Access</h3>
-              <p className="text-gray-600 text-sm mb-4">Dual-Key Access enhances your peace of mind.</p>
+              <h3 className="text-lg font-semibold text-gray-900 mb-2">Client-Side Encryption</h3>
+              <p className="text-gray-600 text-sm mb-4">Instructions are encrypted before they ever leave your device.</p>
               <Link href="#" className="text-blue-600 text-sm hover:underline">Learn more</Link>
             </div>
 
@@ -205,8 +195,8 @@ export default async function HomePage() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.031 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
                 </svg>
               </div>
-              <h3 className="text-lg font-semibold text-gray-900 mb-2">Secure Release</h3>
-              <p className="text-gray-600 text-sm mb-4">Ensures only designated Executors can access your legacy.</p>
+              <h3 className="text-lg font-semibold text-gray-900 mb-2">Always Under Your Control</h3>
+              <p className="text-gray-600 text-sm mb-4">Only you can decrypt and access your registered assets.</p>
               <Link href="#" className="text-blue-600 text-sm hover:underline">Learn more</Link>
             </div>
           </div>
@@ -242,10 +232,10 @@ export default async function HomePage() {
                 
                 <div className="flex-1">
                   <blockquote className="text-lg text-gray-700 mb-4">
-                    "Navigating the complexities of digital asset management was daunting until I discovered MyDigitalLegacyVault. Knowing that My assets will be seamlessly managed and securely transferred gives me peace of mind. The clear compliance focus means I can rest assured that my executor will face no legal hurdles during this delicate process. Truly revolutionary!"
+                    "Navigating the complexities of digital asset management was daunting until I discovered MyDigitalLegacyVault. Having a single place to register my accounts and access instructions, encrypted with a key only I hold, gives me real peace of mind. Truly revolutionary!"
                   </blockquote>
                   <cite className="text-sm text-gray-600">
-                    Alex Johnson, Legal Advisor at Exgenesis
+                    Alex Johnson, MyDigitalLegacyVault user
                   </cite>
                 </div>
               </div>
@@ -307,10 +297,10 @@ export default async function HomePage() {
               </div>
               <div className="p-6">
                 <h3 className="text-xl font-semibold text-gray-900 mb-3">
-                  Securing Digital Assets with MyDigitalLegacy: A Game Changer for Trust and Compliance
+                  Securing Digital Assets with MyDigitalLegacy: Personal Keys, Personal Control
                 </h3>
                 <p className="text-gray-600 text-sm mb-4">
-                  Discover how MyDigitalLegacy is revolutionizing the security of digital assets. Our platform ensures trust and compliance with a robust two-key mechanism, protecting digital investments with seamless precision.
+                  Discover how MyDigitalLegacy is revolutionizing the security of digital assets. Our platform encrypts your instructions client-side with a personal key, protecting digital investments with seamless precision.
                 </p>
                 <Link href="#" className="text-blue-600 text-sm font-medium hover:underline">
                   Learn more

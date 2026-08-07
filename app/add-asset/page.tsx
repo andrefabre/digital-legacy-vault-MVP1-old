@@ -5,6 +5,7 @@ import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import Header from '../../components/Header'
+import { VaultEncryption, KeyManager } from '../../lib/encryption'
 
 export default function AddAssetPage() {
   const { data: session, status } = useSession()
@@ -13,7 +14,6 @@ export default function AddAssetPage() {
   const [assetType, setAssetType] = useState('')
   const [accessInstructions, setAccessInstructions] = useState('')
   const [accountDetails, setAccountDetails] = useState('')
-  const [documentFile, setDocumentFile] = useState<File | null>(null)
   const [loading, setLoading] = useState(false)
   const [showSuccess, setShowSuccess] = useState(false)
 
@@ -40,19 +40,21 @@ export default function AddAssetPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!session?.user?.id) return
     setLoading(true)
-    // Save asset to API
     try {
+      const payload = JSON.stringify({ accountDetails, accessInstructions })
+
+      const key = KeyManager.getOrCreateKey(session.user.id)
+      const encryptedInstructions = VaultEncryption.encrypt(payload, key)
+
       const res = await fetch('/api/assets', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           assetName,
           assetType,
-          accessInstructions,
-          accountDetails,
-          documentFile: documentFile ? documentFile.name : null,
-          ownerId: session?.user?.id || '',
+          encryptedInstructions,
         })
       })
       if (res.ok) {
@@ -62,7 +64,6 @@ export default function AddAssetPage() {
         setAssetType('')
         setAccessInstructions('')
         setAccountDetails('')
-        setDocumentFile(null)
         setTimeout(() => setShowSuccess(false), 1000)
         // Redirect to My Assets page
         router.push('/my-assets')
@@ -73,12 +74,6 @@ export default function AddAssetPage() {
     } catch (err) {
       setLoading(false)
       alert('Error saving asset')
-    }
-  }
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      setDocumentFile(e.target.files[0])
     }
   }
 
@@ -116,14 +111,12 @@ export default function AddAssetPage() {
                     <li>• Access instructions (not passwords)</li>
                     <li>• Recovery information</li>
                     <li>• Important account details</li>
-                    <li>• Special instructions for executors</li>
                   </ul>
                 </div>
                 <div>
                   <h3 className="font-medium text-gray-900 mb-2">🔒 Security Best Practices</h3>
                   <ul className="text-sm text-gray-600 space-y-1">
                     <li>• Never include actual passwords</li>
-                    <li>• Use our two-key encryption system</li>
                     <li>• Provide clear, step-by-step instructions</li>
                     <li>• Include backup access methods</li>
                   </ul>
@@ -145,8 +138,8 @@ export default function AddAssetPage() {
                       <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clipRule="evenodd"/>
                     </svg>
                     <div>
-                      <h4 className="font-medium text-blue-900 mb-1">Two-Key Security</h4>
-                      <p className="text-sm text-blue-800">Your instructions are encrypted with our K1+K2 system. Only authorized executors can access them after proper verification.</p>
+                      <h4 className="font-medium text-blue-900 mb-1">Your Key, Your Data</h4>
+                      <p className="text-sm text-blue-800">Instructions are encrypted on your device with a key only you hold, before they're ever sent to the server.</p>
                     </div>
                   </div>
                 </div>
@@ -233,38 +226,13 @@ export default function AddAssetPage() {
                     rows={6}
                     required
                     className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none"
-                    placeholder="Detailed instructions for your executor on how to access this asset. Include recovery methods, 2FA information, and any special procedures. Do NOT include actual passwords."
+                    placeholder="Detailed instructions for accessing this asset. Include recovery methods, 2FA information, and any special procedures. Do NOT include actual passwords."
                     value={accessInstructions}
                     onChange={(e) => setAccessInstructions(e.target.value)}
                   />
                   <p className="mt-2 text-sm text-gray-500">
                     Provide clear, step-by-step instructions. Remember: never include actual passwords.
                   </p>
-                </div>
-                <div>
-                  <label htmlFor="documentFile" className="block text-sm font-medium text-gray-700 mb-2">
-                    Supporting Documents (Optional)
-                  </label>
-                  <div className="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center hover:border-gray-400 transition-colors">
-                    <input
-                      id="documentFile"
-                      type="file"
-                      accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png"
-                      onChange={handleFileChange}
-                      className="hidden"
-                    />
-                    <label htmlFor="documentFile" className="cursor-pointer">
-                      <svg className="w-8 h-8 text-gray-400 mx-auto mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-                      </svg>
-                      <p className="text-gray-600">
-                        {documentFile ? documentFile.name : 'Click to upload supporting documents'}
-                      </p>
-                      <p className="text-sm text-gray-500 mt-1">
-                        PDF, DOC, TXT, or images up to 10MB
-                      </p>
-                    </label>
-                  </div>
                 </div>
                 <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
                   <div className="flex items-start space-x-2">
@@ -274,7 +242,7 @@ export default function AddAssetPage() {
                     <div>
                       <h4 className="font-medium text-yellow-900 mb-1">Security Reminder</h4>
                       <p className="text-sm text-yellow-800">
-                        This information will be encrypted using our two-key system. Your executor will only be able to access it after proper death verification and K2 release.
+                        This information is encrypted with your personal key before it leaves your device. Never include actual passwords.
                       </p>
                     </div>
                   </div>
@@ -306,7 +274,7 @@ export default function AddAssetPage() {
             Secure your digital legacy with enterprise-grade encryption
           </p>
           <p className="text-gray-500 text-sm mt-2">
-            All asset instructions are protected by our K1+K2 two-key system
+            All asset instructions are encrypted with your own personal key
           </p>
         </div>
       </footer>

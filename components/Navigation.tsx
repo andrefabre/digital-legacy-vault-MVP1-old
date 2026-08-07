@@ -46,44 +46,25 @@ export default function Navigation() {
                 <span className="text-sm text-gray-600">
                   Welcome, {session.user?.email}
                 </span>
-                <span className="text-xs bg-gray-100 px-2 py-1 rounded">
-                  {(session.user as any)?.role || 'Owner'}
-                </span>
-                
-                {/* Role-based navigation */}
-                {(session.user as any)?.role === 'Owner' && (
-                  <Link 
-                    href="/owner-vault" 
-                    className={`text-sm hover:text-primary-600 ${
-                      pathname === '/owner-vault' ? 'text-primary-600 font-medium' : ''
-                    }`}
-                  >
-                    Owner Vault
-                  </Link>
-                )}
-                
-                {(session.user as any)?.role === 'Executor' && (
-                  <Link 
-                    href="/executor-vault" 
-                    className={`text-sm hover:text-primary-600 ${
-                      pathname === '/executor-vault' ? 'text-primary-600 font-medium' : ''
-                    }`}
-                  >
-                    Executor Vault
-                  </Link>
-                )}
-                
-                {(session.user as any)?.role === 'Admin' && (
-                  <Link 
-                    href="/admin-vault" 
-                    className={`text-sm hover:text-primary-600 ${
-                      pathname === '/admin-vault' ? 'text-primary-600 font-medium' : ''
-                    }`}
-                  >
-                    Admin Vault
-                  </Link>
-                )}
-                
+
+                <Link
+                  href="/owner-vault"
+                  className={`text-sm hover:text-primary-600 ${
+                    pathname === '/owner-vault' ? 'text-primary-600 font-medium' : ''
+                  }`}
+                >
+                  Dashboard
+                </Link>
+
+                <Link
+                  href="/my-assets"
+                  className={`text-sm hover:text-primary-600 ${
+                    pathname === '/my-assets' ? 'text-primary-600 font-medium' : ''
+                  }`}
+                >
+                  My Assets
+                </Link>
+
                 <button
                   onClick={handleSignOut}
                   className="text-sm text-gray-600 hover:text-red-600"

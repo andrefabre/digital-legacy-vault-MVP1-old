@@ -258,9 +258,8 @@ export default function SignUpPage() {
             
             <nav className="flex items-center space-x-6 text-sm">
               <Link href="/my-assets" className="text-gray-700 hover:text-gray-900">Asset Registration</Link>
-              <Link href="/executor-portal" className="text-gray-700 hover:text-gray-900">Executor Portal</Link>
+              <Link href="/how-it-works" className="text-gray-700 hover:text-gray-900">How It Works</Link>
               <Link href="/owner-vault" className="text-gray-700 hover:text-gray-900">Your Legacy</Link>
-              <Link href="/owner-vault" className="text-gray-700 hover:text-gray-900">Secure Vault</Link>
             </nav>
           </div>
         </div>

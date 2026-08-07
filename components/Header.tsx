@@ -1,4 +1,7 @@
+'use client';
+
 import Link from 'next/link';
+import { signOut } from 'next-auth/react';
 
 export default function Header() {
   return (
@@ -15,12 +18,15 @@ export default function Header() {
           </div>
           <nav className="hidden md:flex items-center space-x-6" aria-label="Main navigation">
             <Link href="/owner-vault" className="text-gray-700 hover:text-gray-900">Dashboard</Link>
-            <Link href="/my-executors" className="text-gray-700 hover:text-gray-900">My Executors</Link>
-            <Link href="/my-assets" className="text-blue-600 font-medium">My Assets</Link>
-            <Link href="/admin-panel" className="text-gray-700 hover:text-gray-900">Admin Panel</Link>
-            <Link href="/executor-access" className="text-gray-700 hover:text-gray-900">Executor Access</Link>
-            <Link href="/" className="text-gray-700 hover:text-gray-900">About</Link>
-            <button className="text-gray-700 hover:text-gray-900" aria-label="Log out">Log Out</button>
+            <Link href="/my-assets" className="text-gray-700 hover:text-gray-900">My Assets</Link>
+            <Link href="/how-it-works" className="text-gray-700 hover:text-gray-900">How It Works</Link>
+            <button
+              className="text-gray-700 hover:text-gray-900"
+              aria-label="Log out"
+              onClick={() => signOut({ callbackUrl: '/' })}
+            >
+              Log Out
+            </button>
           </nav>
         </div>
       </div>

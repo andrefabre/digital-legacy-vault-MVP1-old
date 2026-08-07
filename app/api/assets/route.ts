@@ -1,52 +1,86 @@
-// Edit asset (PUT)
-export async function PUT(req: Request) {
+import { NextResponse } from 'next/server'
+import { getServerSession } from 'next-auth'
+import { authOptions } from '@/lib/auth-options'
+import { prisma } from '@/lib/db'
+
+export async function GET() {
+  const session = await getServerSession(authOptions)
+  if (!session) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  const assets = await prisma.digitalAsset.findMany({
+    where: { owner_id: session.user.id },
+    orderBy: { created_at: 'desc' },
+  })
+  return NextResponse.json(assets)
+}
+
+export async function POST(req: Request) {
+  const session = await getServerSession(authOptions)
+  if (!session) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
   const data = await req.json()
-  const { id, assetName, accessInstructions, accountDetails, assetType } = data
+  const newAsset = await prisma.digitalAsset.create({
+    data: {
+      asset_name: data.assetName,
+      asset_type: data.assetType,
+      owner_id: session.user.id,
+      encrypted_instructions: data.encryptedInstructions,
+    },
+  })
+  return NextResponse.json(newAsset)
+}
+
+export async function PUT(req: Request) {
+  const session = await getServerSession(authOptions)
+  if (!session) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  const data = await req.json()
+  const { id, assetName, assetType, encryptedInstructions } = data
+
+  const existing = await prisma.digitalAsset.findUnique({ where: { id } })
+  if (!existing || existing.owner_id !== session.user.id) {
+    return NextResponse.json({ error: 'Asset not found' }, { status: 404 })
+  }
+
   try {
     const updated = await prisma.digitalAsset.update({
       where: { id },
       data: {
         asset_name: assetName,
-        encrypted_instructions: accessInstructions,
-        // Add other fields as needed
-      }
+        asset_type: assetType,
+        encrypted_instructions: encryptedInstructions,
+      },
     })
     return NextResponse.json(updated)
   } catch (err) {
-    return NextResponse.json({ error: 'Asset not found or update failed' }, { status: 404 })
+    return NextResponse.json({ error: 'Update failed' }, { status: 500 })
   }
 }
 
-// Delete asset (DELETE)
 export async function DELETE(req: Request) {
+  const session = await getServerSession(authOptions)
+  if (!session) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
   const data = await req.json()
   const { id } = data
+
+  const existing = await prisma.digitalAsset.findUnique({ where: { id } })
+  if (!existing || existing.owner_id !== session.user.id) {
+    return NextResponse.json({ error: 'Asset not found' }, { status: 404 })
+  }
+
   try {
     await prisma.digitalAsset.delete({ where: { id } })
     return NextResponse.json({ success: true })
   } catch (err) {
-    return NextResponse.json({ error: 'Asset not found or delete failed' }, { status: 404 })
+    return NextResponse.json({ error: 'Delete failed' }, { status: 500 })
   }
-}
-
-import { NextResponse } from 'next/server'
-import prisma from './prisma'
-
-export async function GET() {
-  const assets = await prisma.digitalAsset.findMany({})
-  return NextResponse.json(assets)
-}
-
-export async function POST(req: Request) {
-  const data = await req.json()
-  // TODO: Add encryption for instructions if needed
-  const newAsset = await prisma.digitalAsset.create({
-    data: {
-      asset_name: data.assetName,
-      owner_id: data.ownerId, // Make sure to pass ownerId from frontend
-      encrypted_instructions: data.accessInstructions,
-      // Add other fields as needed
-    }
-  })
-  return NextResponse.json(newAsset)
 }
