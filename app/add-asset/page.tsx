@@ -1,21 +1,60 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import Header from '../../components/Header'
 import { VaultEncryption, KeyManager } from '../../lib/encryption'
 
-export default function AddAssetPage() {
+const assetTypes = [
+  { value: 'cryptocurrency', label: 'Cryptocurrency Wallet' },
+  { value: 'social_media', label: 'Social Media Account' },
+  { value: 'email', label: 'Email Account' },
+  { value: 'cloud_storage', label: 'Cloud Storage' },
+  { value: 'financial', label: 'Financial Account' },
+  { value: 'digital_media', label: 'Digital Media' },
+  { value: 'domain', label: 'Domain & Hosting' },
+  { value: 'subscription', label: 'Subscription Service' },
+  { value: 'other', label: 'Other Digital Asset' },
+]
+
+type Step = 'name' | 'type' | 'details' | 'instructions' | 'passwordWarning' | 'review' | 'saving' | 'done'
+
+interface Answers {
+  name: string
+  type: string
+  details: string
+  instructions: string
+}
+
+interface ChatMessage {
+  id: number
+  from: 'bot' | 'user'
+  content: React.ReactNode
+}
+
+// Rough heuristic — good enough to catch "password: hunter2" style slip-ups, not a security control
+const PASSWORD_PATTERN = /\bpassword\b\s*(is|:|=)\s*\S+|\bpwd\b\s*[:=]\s*\S+/i
+
+let msgSeq = 0
+const nextMsgId = () => ++msgSeq
+
+const typeLabel = (value: string) => assetTypes.find((t) => t.value === value)?.label || value
+
+export default function AddAssetChatPage() {
   const { data: session, status } = useSession()
   const router = useRouter()
-  const [assetName, setAssetName] = useState('')
-  const [assetType, setAssetType] = useState('')
-  const [accessInstructions, setAccessInstructions] = useState('')
-  const [accountDetails, setAccountDetails] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [showSuccess, setShowSuccess] = useState(false)
+
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [step, setStep] = useState<Step>('name')
+  const [textValue, setTextValue] = useState('')
+  const [typing, setTyping] = useState(false)
+  const [answers, setAnswers] = useState<Answers>({ name: '', type: '', details: '', instructions: '' })
+
+  const startedRef = useRef(false)
+  const bottomRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (status === 'loading') return
@@ -23,28 +62,125 @@ export default function AddAssetPage() {
       router.push('/auth/signin')
       return
     }
-    // Onboarding gating can be added here if needed
+    if (!startedRef.current) {
+      startedRef.current = true
+      say('Hi! Let’s register a new digital asset. What would you like to call it? (e.g. "My Bitcoin Wallet" or "Primary Gmail")', 300)
+    }
   }, [session, status, router])
 
-  const assetTypes = [
-    { value: 'cryptocurrency', label: 'Cryptocurrency Wallet' },
-    { value: 'social_media', label: 'Social Media Account' },
-    { value: 'email', label: 'Email Account' },
-    { value: 'cloud_storage', label: 'Cloud Storage' },
-    { value: 'financial', label: 'Financial Account' },
-    { value: 'digital_media', label: 'Digital Media' },
-    { value: 'domain', label: 'Domain & Hosting' },
-    { value: 'subscription', label: 'Subscription Service' },
-    { value: 'other', label: 'Other Digital Asset' }
-  ]
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages, typing])
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  useEffect(() => {
+    if (step === 'name' || step === 'details' || step === 'instructions') {
+      inputRef.current?.focus()
+    }
+  }, [step])
+
+  const pushMessage = (from: 'bot' | 'user', content: React.ReactNode) => {
+    setMessages((prev) => [...prev, { id: nextMsgId(), from, content }])
+  }
+
+  const say = (content: React.ReactNode, delay = 500) => {
+    setTyping(true)
+    setTimeout(() => {
+      setTyping(false)
+      pushMessage('bot', content)
+    }, delay)
+  }
+
+  const handleNameSubmit = () => {
+    const value = textValue.trim()
+    if (value.length < 2) {
+      pushMessage('user', textValue || '(empty)')
+      setTextValue('')
+      say('That name’s a little short — give me something you’ll recognize later, like "Chase Checking" or "Instagram".')
+      return
+    }
+    pushMessage('user', value)
+    setTextValue('')
+    setAnswers((a) => ({ ...a, name: value }))
+    setStep('type')
+    say('Got it. What type of asset is this?')
+  }
+
+  const handleTypeSelect = (type: { value: string; label: string }) => {
+    pushMessage('user', type.label)
+    setAnswers((a) => ({ ...a, type: type.value }))
+    setStep('details')
+    say('Any account details worth noting — username, email, wallet address? This is optional, so just type "skip" if there’s nothing to add.')
+  }
+
+  const handleDetailsSubmit = () => {
+    const value = textValue.trim()
+    pushMessage('user', value || 'skip')
+    setTextValue('')
+    const details = /^skip$/i.test(value) ? '' : value
+    setAnswers((a) => ({ ...a, details }))
+    setStep('instructions')
+    say('Now the important part — what does someone need to know to access this? Include recovery steps, 2FA notes, or where to find more info. Please don’t include an actual password.')
+  }
+
+  const handleInstructionsSubmit = () => {
+    const value = textValue.trim()
+    if (value.length < 10) {
+      pushMessage('user', textValue || '(empty)')
+      setTextValue('')
+      say('Could you add a bit more detail? A note that short won’t be much help later.')
+      return
+    }
+    pushMessage('user', value)
+    setTextValue('')
+
+    if (PASSWORD_PATTERN.test(value)) {
+      setAnswers((a) => ({ ...a, instructions: value }))
+      setStep('passwordWarning')
+      say('⚠️ That looks like it might contain an actual password. We’d recommend removing it — whoever reads these instructions shouldn’t need a live password. Want to edit it, or keep it as is?')
+      return
+    }
+
+    goToReview({ ...answers, instructions: value })
+  }
+
+  const goToReview = (finalAnswers: Answers) => {
+    setAnswers(finalAnswers)
+    setStep('review')
+    say(
+      <div className="space-y-3">
+        <p>Here&rsquo;s what I&rsquo;ve got — look right?</p>
+        <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 text-sm space-y-1">
+          <p><span className="font-medium">Name:</span> {finalAnswers.name}</p>
+          <p><span className="font-medium">Type:</span> {typeLabel(finalAnswers.type)}</p>
+          {finalAnswers.details && <p><span className="font-medium">Account details:</span> {finalAnswers.details}</p>}
+          <p className="whitespace-pre-wrap"><span className="font-medium">Instructions:</span> {finalAnswers.instructions}</p>
+        </div>
+        <div className="flex gap-2 pt-1">
+          <button
+            onClick={() => handleSave(finalAnswers)}
+            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium"
+          >
+            Save Asset
+          </button>
+          <button
+            onClick={() => resetChat()}
+            className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 text-sm font-medium"
+          >
+            Start Over
+          </button>
+        </div>
+      </div>,
+      600
+    )
+  }
+
+  const handleSave = async (finalAnswers: Answers) => {
     if (!session?.user?.id) return
-    setLoading(true)
+    setStep('saving')
+    pushMessage('user', 'Save Asset')
+    setTyping(true)
     try {
-      const payload = JSON.stringify({ accountDetails, accessInstructions })
-
+      const payload = JSON.stringify({ accountDetails: finalAnswers.details, accessInstructions: finalAnswers.instructions })
       const key = KeyManager.getOrCreateKey(session.user.id)
       const encryptedInstructions = VaultEncryption.encrypt(payload, key)
 
@@ -52,33 +188,82 @@ export default function AddAssetPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          assetName,
-          assetType,
+          assetName: finalAnswers.name,
+          assetType: finalAnswers.type,
           encryptedInstructions,
-        })
+        }),
       })
+
+      setTyping(false)
       if (res.ok) {
-        setLoading(false)
-        setShowSuccess(true)
-        setAssetName('')
-        setAssetType('')
-        setAccessInstructions('')
-        setAccountDetails('')
-        setTimeout(() => setShowSuccess(false), 1000)
-        // Redirect to My Assets page
-        router.push('/my-assets')
+        setStep('done')
+        say(
+          <div className="space-y-3">
+            <p>✅ Saved and encrypted — <span className="font-medium">{finalAnswers.name}</span> is in your vault.</p>
+            <div className="flex gap-2 pt-1">
+              <Link href="/my-assets" className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium">
+                View My Assets
+              </Link>
+              <button
+                onClick={() => resetChat()}
+                className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 text-sm font-medium"
+              >
+                Add Another
+              </button>
+            </div>
+          </div>,
+          200
+        )
       } else {
-        setLoading(false)
-        alert('Failed to save asset')
+        setStep('review')
+        say(
+          <div className="space-y-3">
+            <p>Hmm, that didn&rsquo;t save. Want to try again?</p>
+            <button
+              onClick={() => handleSave(finalAnswers)}
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium"
+            >
+              Retry Save
+            </button>
+          </div>,
+          200
+        )
       }
     } catch (err) {
-      setLoading(false)
-      alert('Error saving asset')
+      setTyping(false)
+      setStep('review')
+      say('Something went wrong saving that on this end. Mind trying again?', 200)
     }
   }
 
+  const resetChat = () => {
+    setMessages([])
+    setAnswers({ name: '', type: '', details: '', instructions: '' })
+    setTextValue('')
+    setStep('name')
+    say('Let’s add another asset. What would you like to call it?', 300)
+  }
+
+  const handleTextSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (step === 'name') handleNameSubmit()
+    else if (step === 'details') handleDetailsSubmit()
+    else if (step === 'instructions') handleInstructionsSubmit()
+  }
+
+  const placeholderFor = (s: Step) => {
+    switch (s) {
+      case 'name': return 'e.g. My Bitcoin Wallet'
+      case 'details': return 'Username, email, wallet address… or "skip"'
+      case 'instructions': return 'How would someone access this?'
+      default: return ''
+    }
+  }
+
+  const isTextStep = step === 'name' || step === 'details' || step === 'instructions'
+
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-gray-50 flex flex-col">
       <Header />
       {/* Breadcrumb */}
       <div className="bg-white border-b border-gray-100">
@@ -96,188 +281,120 @@ export default function AddAssetPage() {
           </nav>
         </div>
       </div>
-      {/* Main Content */}
-      <div className="container mx-auto px-4 py-8">
-        <div className="grid lg:grid-cols-3 gap-8">
-          {/* Left Column - Instructions */}
-          <div className="lg:col-span-1">
-            <div className="bg-white rounded-lg shadow-sm p-6 sticky top-8">
-              <h2 className="text-xl font-semibold text-gray-900 mb-4">Adding Digital Assets</h2>
-              <div className="space-y-6">
-                <div>
-                  <h3 className="font-medium text-gray-900 mb-2">📝 What to Include</h3>
-                  <ul className="text-sm text-gray-600 space-y-1">
-                    <li>• Account usernames/emails</li>
-                    <li>• Access instructions (not passwords)</li>
-                    <li>• Recovery information</li>
-                    <li>• Important account details</li>
-                  </ul>
-                </div>
-                <div>
-                  <h3 className="font-medium text-gray-900 mb-2">🔒 Security Best Practices</h3>
-                  <ul className="text-sm text-gray-600 space-y-1">
-                    <li>• Never include actual passwords</li>
-                    <li>• Provide clear, step-by-step instructions</li>
-                    <li>• Include backup access methods</li>
-                  </ul>
-                </div>
-                <div>
-                  <h3 className="font-medium text-gray-900 mb-2">💡 Examples</h3>
-                  <div className="text-sm text-gray-600 space-y-2">
-                    <div className="p-3 bg-gray-50 rounded">
-                      <strong>Crypto Wallet:</strong> "Wallet address: 1A1zP1... Recovery phrase stored in safe deposit box #123 at ABC Bank"
-                    </div>
-                    <div className="p-3 bg-gray-50 rounded">
-                      <strong>Email:</strong> "Primary email: john@email.com. Recovery email: backup@email.com. 2FA app on phone"
-                    </div>
-                  </div>
-                </div>
-                <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                  <div className="flex items-start space-x-2">
-                    <svg className="w-5 h-5 text-blue-600 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clipRule="evenodd"/>
-                    </svg>
-                    <div>
-                      <h4 className="font-medium text-blue-900 mb-1">Your Key, Your Data</h4>
-                      <p className="text-sm text-blue-800">Instructions are encrypted on your device with a key only you hold, before they're ever sent to the server.</p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+
+      <div className="container mx-auto px-4 py-8 flex-1 flex flex-col">
+        <div className="max-w-2xl w-full mx-auto flex-1 flex flex-col">
+          <div className="flex items-center justify-between mb-4">
+            <h1 className="text-2xl font-bold text-gray-900">Add a Digital Asset</h1>
+            <Link href="/my-assets" className="text-gray-500 hover:text-gray-700 text-sm">
+              ← Back to My Assets
+            </Link>
           </div>
-          {/* Right Column - Form */}
-          <div className="lg:col-span-2">
-            <div className="bg-white rounded-lg shadow-sm p-8">
-              <div className="flex items-center justify-between mb-6">
-                <h1 className="text-2xl font-bold text-gray-900">Add New Digital Asset</h1>
-                <Link 
-                  href="/my-assets"
-                  className="text-gray-500 hover:text-gray-700"
-                >
-                  ← Back to My Assets
-                </Link>
-              </div>
-              {showSuccess && (
-                <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-lg">
-                  <div className="flex items-center space-x-2">
-                    <svg className="w-5 h-5 text-green-600" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd"/>
-                    </svg>
-                    <span className="text-green-800 font-medium">Asset added successfully and encrypted!</span>
+
+          <div className="bg-white rounded-lg shadow-sm flex-1 flex flex-col overflow-hidden" style={{ minHeight: '28rem' }}>
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              {messages.map((m) => (
+                <div key={m.id} className={`flex ${m.from === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  <div
+                    className={`max-w-[85%] rounded-2xl px-4 py-2 text-sm ${
+                      m.from === 'user'
+                        ? 'bg-blue-600 text-white rounded-br-sm'
+                        : 'bg-gray-100 text-gray-900 rounded-bl-sm'
+                    }`}
+                  >
+                    {m.content}
+                  </div>
+                </div>
+              ))}
+              {typing && (
+                <div className="flex justify-start">
+                  <div className="bg-gray-100 text-gray-500 rounded-2xl rounded-bl-sm px-4 py-2 text-sm">
+                    <span className="inline-flex gap-1">
+                      <span className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+                      <span className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+                      <span className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+                    </span>
                   </div>
                 </div>
               )}
-              <form onSubmit={handleSubmit} className="space-y-6">
-                <div className="grid md:grid-cols-2 gap-6">
-                  <div>
-                    <label htmlFor="assetName" className="block text-sm font-medium text-gray-700 mb-2">
-                      Asset Name *
-                    </label>
-                    <input
-                      id="assetName"
-                      type="text"
-                      required
-                      className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                      placeholder="e.g., My Bitcoin Wallet, Gmail Account"
-                      value={assetName}
-                      onChange={(e) => setAssetName(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="assetType" className="block text-sm font-medium text-gray-700 mb-2">
-                      Asset Type *
-                    </label>
-                    <select
-                      id="assetType"
-                      required
-                      className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                      value={assetType}
-                      onChange={(e) => setAssetType(e.target.value)}
+              <div ref={bottomRef} />
+            </div>
+
+            {/* Input area */}
+            <div className="border-t border-gray-200 p-4">
+              {step === 'type' && (
+                <div className="flex flex-wrap gap-2">
+                  {assetTypes.map((t) => (
+                    <button
+                      key={t.value}
+                      onClick={() => handleTypeSelect(t)}
+                      className="px-3 py-2 border border-gray-300 rounded-full text-sm hover:bg-blue-50 hover:border-blue-400 hover:text-blue-700"
                     >
-                      <option value="">Select asset type...</option>
-                      {assetTypes.map((type) => (
-                        <option key={type.value} value={type.value}>
-                          {type.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                      {t.label}
+                    </button>
+                  ))}
                 </div>
-                <div>
-                  <label htmlFor="accountDetails" className="block text-sm font-medium text-gray-700 mb-2">
-                    Account Details
-                  </label>
-                  <textarea
-                    id="accountDetails"
-                    rows={3}
-                    className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none"
-                    placeholder="Account username, email, wallet address, or other identifying information"
-                    value={accountDetails}
-                    onChange={(e) => setAccountDetails(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="accessInstructions" className="block text-sm font-medium text-gray-700 mb-2">
-                    Access Instructions *
-                  </label>
-                  <textarea
-                    id="accessInstructions"
-                    rows={6}
-                    required
-                    className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none"
-                    placeholder="Detailed instructions for accessing this asset. Include recovery methods, 2FA information, and any special procedures. Do NOT include actual passwords."
-                    value={accessInstructions}
-                    onChange={(e) => setAccessInstructions(e.target.value)}
-                  />
-                  <p className="mt-2 text-sm text-gray-500">
-                    Provide clear, step-by-step instructions. Remember: never include actual passwords.
-                  </p>
-                </div>
-                <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
-                  <div className="flex items-start space-x-2">
-                    <svg className="w-5 h-5 text-yellow-600 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd"/>
-                    </svg>
-                    <div>
-                      <h4 className="font-medium text-yellow-900 mb-1">Security Reminder</h4>
-                      <p className="text-sm text-yellow-800">
-                        This information is encrypted with your personal key before it leaves your device. Never include actual passwords.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between pt-4">
-                  <Link 
-                    href="/my-assets"
-                    className="px-6 py-3 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 font-medium"
-                  >
-                    Cancel
-                  </Link>
+              )}
+
+              {step === 'passwordWarning' && (
+                <div className="flex flex-wrap gap-2">
                   <button
-                    type="submit"
-                    disabled={loading}
-                    className="px-8 py-3 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                    onClick={() => {
+                      pushMessage('user', 'Let me edit it')
+                      setStep('instructions')
+                      say('No problem — go ahead and re-type the instructions without the password.')
+                    }}
+                    className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 text-sm font-medium"
                   >
-                    {loading ? 'Saving...' : 'Save'}
+                    Let me edit it
+                  </button>
+                  <button
+                    onClick={() => {
+                      pushMessage('user', 'Keep it as is')
+                      goToReview(answers)
+                    }}
+                    className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 text-sm font-medium"
+                  >
+                    Keep it as is
                   </button>
                 </div>
-              </form>
+              )}
+
+              {isTextStep && (
+                <form onSubmit={handleTextSubmit} className="flex gap-2">
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    value={textValue}
+                    onChange={(e) => setTextValue(e.target.value)}
+                    placeholder={placeholderFor(step)}
+                    className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                  <button
+                    type="submit"
+                    className="px-5 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium"
+                  >
+                    Send
+                  </button>
+                </form>
+              )}
+
+              {(step === 'review' || step === 'saving' || step === 'done') && (
+                <p className="text-xs text-gray-400 text-center">
+                  {step === 'saving' ? 'Saving…' : 'Use the buttons above to continue'}
+                </p>
+              )}
             </div>
+          </div>
+
+          <div className="mt-4 flex items-start space-x-2 text-xs text-gray-500">
+            <svg className="w-4 h-4 mt-0.5 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
+              <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clipRule="evenodd"/>
+            </svg>
+            <p>Your answers are encrypted on this device with your personal key before they&rsquo;re sent anywhere.</p>
           </div>
         </div>
       </div>
-      {/* Footer */}
-      <footer className="bg-gray-900 text-white py-8 mt-16">
-        <div className="container mx-auto px-4 text-center">
-          <p className="text-gray-400">
-            Secure your digital legacy with enterprise-grade encryption
-          </p>
-          <p className="text-gray-500 text-sm mt-2">
-            All asset instructions are encrypted with your own personal key
-          </p>
-        </div>
-      </footer>
     </div>
   )
 }
