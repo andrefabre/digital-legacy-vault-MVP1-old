@@ -89,7 +89,7 @@ export function base32Decode(text: string): Uint8Array {
 }
 
 function checksum(bytes: Uint8Array, len = 3): Uint8Array {
-  return s().crypto_generichash(32, bytes).slice(0, len)
+  return s().crypto_generichash(32, bytes, null).slice(0, len)
 }
 
 function concat(...parts: Uint8Array[]): Uint8Array {
@@ -368,6 +368,11 @@ export type CryptoSdk = ReturnType<typeof createCryptoSdk>
 
 export function randomId(bytes = 16): string {
   return toB64(s().randombytes_buf(bytes))
+}
+
+/** SHA-256, used for the recovery verifier (server stores base64url(SHA-256(authKey))). */
+export function sha256(bytes: Uint8Array): Uint8Array {
+  return s().crypto_hash_sha256(bytes)
 }
 
 export function utf8(text: string): Uint8Array {

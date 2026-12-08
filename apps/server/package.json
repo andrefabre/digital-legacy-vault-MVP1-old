@@ -19,6 +19,7 @@
     "hono": "^4.6.0"
   },
   "devDependencies": {
-    "tsx": "^4.19.0"
+    "tsx": "^4.19.0",
+    "@vault/client-core": "*"
   }
 }

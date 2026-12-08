@@ -1,0 +1,34 @@
+import { serve } from '@hono/node-server'
+import { resolve } from 'node:path'
+import { createApp } from './app.ts'
+import { createContext, parseAllowedModes } from './context.ts'
+import { sweepAllTenants } from './release.ts'
+import { PERSONAL_TENANT, upsertTenant } from './tenants.ts'
+
+const port = Number(process.env.PORT ?? 8787)
+const dataDir = resolve(process.env.DATA_DIR ?? '.data')
+const devTools = process.env.DEV_TOOLS !== '0'
+
+const ctx = await createContext({
+  dataDir,
+  devTools,
+  allowedModes: parseAllowedModes(process.env.ALLOWED_MODES),
+  publicOrigin: process.env.PUBLIC_ORIGIN ?? 'http://{domain}:5173',
+  rateLimit: process.env.RATE_LIMIT !== '0',
+})
+await upsertTenant(ctx, PERSONAL_TENANT)
+
+const app = createApp(ctx)
+serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, (info) => {
+  console.log(`vault API on http://127.0.0.1:${info.port} (data: ${dataDir}, devTools: ${devTools})`)
+})
+
+// Release Share C for expired cooling-off periods once a minute.
+setInterval(() => void sweepAllTenants(ctx).catch((e) => console.error('sweep failed', e)), 60_000)
+
+const shutdown = async () => {
+  await ctx.db.close()
+  process.exit(0)
+}
+process.on('SIGINT', shutdown)
+process.on('SIGTERM', shutdown)

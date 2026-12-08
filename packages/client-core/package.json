@@ -1,0 +1,12 @@
+{
+  "name": "@vault/client-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@serenity-kit/opaque": "^1.1.0",
+    "@vault/crypto-sdk": "*",
+    "@vault/shared": "*"
+  }
+}

@@ -1,0 +1,46 @@
+/**
+ * Local-testing helpers, mounted only when DEV_TOOLS=1. They are never part of
+ * a production deployment:
+ *  - a mailbox that shows every "email" the app would have sent (no email service, $0)
+ *  - a clock you can move forward to test the 14-day Share C cooling-off
+ */
+import { Hono } from 'hono'
+import type { DevMail } from '@vault/shared'
+import { iso, type Env } from '../http.ts'
+import { sweepAllTenants } from '../release.ts'
+
+export const devRoutes = new Hono<Env>()
+
+devRoutes.get('/mailbox', async (c) => {
+  const r = await c.get('ctx').db.admin.query<{ id: string; slug: string; to_email: string; subject: string; body: string; created_at: Date }>(
+    `select o.id, t.slug, o.to_email, o.subject, o.body, o.created_at
+       from outbox o join tenants t on t.id = o.tenant_id order by o.created_at desc limit 200`,
+  )
+  const mail: DevMail[] = r.rows.map((m) => ({
+    id: m.id,
+    tenantSlug: m.slug,
+    to: m.to_email,
+    subject: m.subject,
+    body: m.body,
+    createdAt: iso(m.created_at)!,
+  }))
+  return c.json({ mail })
+})
+
+devRoutes.get('/clock', (c) => {
+  const clock = c.get('ctx').clock
+  return c.json({ now: clock.now().toISOString(), offsetDays: clock.offsetMs / 86_400_000 })
+})
+
+devRoutes.post('/clock', async (c) => {
+  const ctx = c.get('ctx')
+  const b = (await c.req.json().catch(() => ({}))) as { advanceDays?: number; reset?: boolean }
+  if (b.reset) ctx.clock.reset()
+  else {
+    const days = Number(b.advanceDays)
+    if (!Number.isFinite(days) || days <= 0 || days > 365) return c.json({ error: 'advanceDays must be 0–365' }, 422)
+    ctx.clock.advance(days * 86_400_000)
+  }
+  const released = await sweepAllTenants(ctx)
+  return c.json({ now: ctx.clock.now().toISOString(), offsetDays: ctx.clock.offsetMs / 86_400_000, sharesReleased: released })
+})

@@ -16,7 +16,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
-    "typecheck": "tsc -p packages/crypto-sdk && tsc -p packages/shared && tsc -p apps/server && tsc -p apps/web",
+    "typecheck": "tsc -p packages/client-core && tsc -p packages/crypto-sdk && tsc -p packages/shared && tsc -p apps/server && tsc -p apps/web",
     "build": "npm run build -w @vault/web"
   },
   "devDependencies": {
