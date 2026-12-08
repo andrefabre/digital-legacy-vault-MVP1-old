@@ -1,0 +1,57 @@
+# Decision Log
+
+Append-only. Newest entries at the bottom. One entry per decision that
+has lasting consequences for the architecture, process, or guardrails —
+not a log of every action taken.
+
+Format:
+
+```
+## YYYY-MM-DD — <short title>
+**Decided by:** <role/agent or human>
+**Context:** why this came up
+**Decision:** what was decided
+**Alternatives considered:** what else was on the table and why it lost
+```
+
+---
+
+## 2026-12-08 — Fresh v2 codebase on branch `v2-zk-registry`
+**Decided by:** architect (Claude Code session, at the owner's request)
+**Context:** Old branches (`main`, `owner-only-prototype`, `prototype-estate-planner-portal`, `ICT171-MVP`) are Next.js + Prisma + NextAuth prototypes built around server-side CryptoJS AES with a K1/K2 "two-key" scheme that isn't zero-knowledge (the server sees plaintext at write time and holds K2). The redesign spec needs client-side crypto, threshold release and tenant RLS, and none of that fits the old structure.
+**Decision:** Start a new npm-workspaces monorepo in the same repository on a new branch. Legacy code stays intact on `main` and the other branches. See `docs/legacy-review.md` for what carries forward (UX ideas, not code).
+**Alternatives considered:** Incrementally refactoring the Next.js app. Rejected: almost every layer (auth, crypto, schema, roles) changes, so it would be a rewrite done in a harder way.
+
+## 2026-12-08 — $0 local stack: PGlite + Hono + Vite/React
+**Decided by:** architect
+**Context:** Both modes have to be testable locally at $0. Docker isn't installed on the dev machine. Invariant 5 requires PostgreSQL RLS.
+**Decision:** Use PGlite (Postgres compiled to WASM, in-process) as the database. A spike confirmed it enforces `FORCE ROW LEVEL SECURITY` under `SET LOCAL ROLE app_user`. Use Hono on Node for the API and Vite + React + TypeScript for the PWA client. The SQL is plain Postgres, so moving to a hosted Postgres later is a driver swap.
+**Alternatives considered:** SQLite (no RLS, which fails Invariant 5); Docker Postgres (not installed, adds setup friction); Next.js (its server-first mental model fights a zero-knowledge client).
+
+## 2026-12-08 — Crypto primitives
+**Decided by:** architect
+**Context:** Spec §2.4.
+**Decision:**
+- `libsodium-wrappers-sumo` for Argon2id (`crypto_pwhash`), XChaCha20-Poly1305 (AEAD) and X25519 sealed boxes (`crypto_box_seal`).
+- `shamir-secret-sharing` (Privy; audited by Cure53 and Zellic; GF(2^8)) for 2-of-3 splitting.
+- `@serenity-kit/opaque` for OPAQUE password authentication, so the server never receives the password.
+- `@scure/bip39` wordlist for seed-phrase detection.
+
+The Master Key (MK) is derived with Argon2id from the password plus a per-vault salt, separately from OPAQUE. OPAQUE authenticates the session; MK unwraps the VEK.
+**Alternatives considered:** Using the OPAQUE export key as MK (elegant, but it couples the key hierarchy to the auth library and diverges from the spec's Argon2id requirement); SRP-6a (weaker than OPAQUE, and no maintained WASM library). WebAuthn PRF is deferred and documented as future work.
+
+## 2026-12-08 — Mode is resolved per tenant from the Host header
+**Decided by:** architect
+**Context:** Invariant 1 requires one codebase with clean mode gating. White-label tenants need custom domains.
+**Decision:** The `tenants` table maps `domain → mode, branding`. `localhost` is the built-in PERSONAL_ONLY tenant. Law firms are `<slug>.localhost` locally (browsers resolve `*.localhost` to loopback at no cost) and `vault.<firm>.com.au` in production. A single `featuresFor(mode)` in `@vault/shared` drives both server route guards and client UI. An optional `ALLOWED_MODES` env var can pin a deployment to one mode.
+**Alternatives considered:** A build-time `VITE_MODE` flag (needs two builds and can't host many firms from one deployment).
+
+## 2026-12-08 — Release-share transport and trust boundaries
+**Decided by:** architect
+**Context:** Spec §3.2. Shares must never cross the server in plaintext on their way to the executor.
+**Decision:**
+- At release time the executor's browser generates an ephemeral X25519 key pair and registers the public key against a release case, identified by a one-time case code that the firm hands over.
+- **Share B** is sealed to the firm's public key at packet time. Firm staff open it in their browser (firm private key, wrapped under a firm custody passphrase) and reseal it to the executor's key.
+- **Share C** is sealed to the platform escrow public key. After the 14-day cooling-off, the server opens it and reseals it to the executor's key.
+- Residual risk: the firm and the platform colluding (B+C) could reconstruct a VEK. Cooling-off, owner alerts and the hash-chained audit log are the mitigations; this is documented in `docs/threat-model.md`.
+**Alternatives considered:** The firm handing Share B to the executor in person (no chain of custody); per-staff wrapping of the firm private key (better long term; the custody passphrase is a simpler first step).

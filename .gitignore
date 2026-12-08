@@ -1,69 +1,19 @@
-# Dependencies
 node_modules/
-package-lock.json
-yarn.lock
-
-# Next.js
-.next/
-out/
-
-# Environment variables
-.env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-
-.env.development
-.env.production
-.env.staging
-.env.example
-
-# Vercel
-.vercel
-
-# Logs
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-
-# Runtime data
-pids
-*.pid
-*.seed
-*.pid.lock
-
-# Coverage directory used by tools like istanbul
+dist/
+.data/
 coverage/
-
-# nyc test coverage
-.nyc_output
-
-# ESLint cache
-.eslintcache
-
-# Stores VSCode versions used for testing VSCode extensions
-.vscode-test
-
-# Database
-prisma/dev.db
-prisma/dev.db-journal
-
-# OS generated files
+playwright-report/
+test-results/
+*.log
+.env
+.env.*
+!.env.example
 .DS_Store
-.DS_Store?
-._*
-.Spotlight-V100
-.Trashes
-ehthumbs.db
-Thumbs.db
-
-# IDE
-.vscode/
-.idea/
 *.swp
-*.swo
-
-# Temporary files
-*.tmp
-*.temp
+# legacy app artifacts that may linger locally
+.next/
+prisma/dev.db
+# agentic-workflow transient state
+.squad/logs/*.log
+.squad/logs/*.pid
+.squad/mailbox/archive/

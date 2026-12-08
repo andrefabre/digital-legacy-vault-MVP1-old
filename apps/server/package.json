@@ -1,0 +1,24 @@
+{
+  "name": "@vault/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --clear-screen=false src/main.ts",
+    "start": "tsx src/main.ts",
+    "seed": "tsx src/scripts/seed.ts",
+    "reset": "tsx src/scripts/reset.ts",
+    "tenant:create": "tsx src/scripts/tenant-create.ts"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.3.0",
+    "@hono/node-server": "^1.13.0",
+    "@serenity-kit/opaque": "^1.0.0",
+    "@vault/crypto-sdk": "*",
+    "@vault/shared": "*",
+    "hono": "^4.6.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.0"
+  }
+}
