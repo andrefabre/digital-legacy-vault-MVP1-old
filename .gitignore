@@ -17,3 +17,4 @@ prisma/dev.db
 .squad/logs/*.log
 .squad/logs/*.pid
 .squad/mailbox/archive/
+.e2e/

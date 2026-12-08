@@ -275,6 +275,17 @@ export async function recoverWithRecoveryKey(
   return { auth, vault }
 }
 
+/** Generate a new offline recovery key; the previous one stops working. Returns the new display string. */
+export async function rotateRecoveryKey(api: Api, vault: UnlockedVault): Promise<string> {
+  const rk = generateRecoveryKey()
+  const rkKeys = deriveRecoveryKeys(rk.bytes)
+  await api.put('/api/vault/recovery-key', {
+    encRkVek: wrapKey(rkKeys.wrapKey, vault.vek, aad.vekUnderRk(vault.vaultId)),
+    recoveryVerifier: toB64(sha256(rkKeys.authKey)),
+  })
+  return rk.display
+}
+
 // ---------------------------------------------------------------------------
 // LAW_FIRM_WHITE_LABEL: firm keys
 // ---------------------------------------------------------------------------
@@ -324,6 +335,13 @@ export async function issueEstatePacket(api: Api, vault: UnlockedVault, config: 
     sealedShareC: sdk.encryptShareForTenant(config.platformEscrowPublicKey, shareC),
   })
   return { shareSetId, shareA, issuedAt: res.issuedAt }
+}
+
+/** Issue a packet and keep a copy of Share A inside the encrypted payload so the owner can reprint it. */
+export async function issueAndStorePacket(api: Api, vault: UnlockedVault, config: PublicTenantConfig): Promise<UnlockedVault> {
+  const packet = await issueEstatePacket(api, vault, config)
+  const saved = await saveVault(api, vault, { ...vault.payload, estatePacket: packet })
+  return refreshVault(api, saved)
 }
 
 /** Firm staff: open Share B with the firm key and reseal it to the executor's ephemeral key. */

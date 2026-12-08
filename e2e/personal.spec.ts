@@ -1,0 +1,107 @@
+import { expect, test } from '@playwright/test'
+import { acceptRecoveryKit, addAsset, login, registerViaForm, url } from './helpers'
+
+const HOST = 'localhost'
+const EMAIL = 'pat@personal.test'
+const PASSWORD = 'pat personal password'
+const CANARY = 'CANARY-PERSONAL-91f2'
+
+test.describe.serial('PERSONAL_ONLY mode', () => {
+  let recoveryKey = ''
+
+  test('register, see recovery kit, add assets: nothing leaves the browser in plaintext', async ({ page }) => {
+    const bodies: string[] = []
+    page.on('request', (r) => {
+      if (r.url().includes('/api/')) bodies.push(r.postData() ?? '')
+    })
+
+    await page.goto(url(HOST))
+    await expect(page.getByTestId('mode-pill')).toHaveText('Personal')
+    await page.getByRole('link', { name: 'Create my vault' }).click()
+    await registerViaForm(page, { name: 'Pat Personal', email: EMAIL, password: PASSWORD })
+    recoveryKey = await acceptRecoveryKit(page)
+    expect(recoveryKey).toMatch(/^[0-9A-Z]{4}(-[0-9A-Z]{4})+$/)
+
+    await addAsset(page, 'financial', `Everyday account ${CANARY}`, {
+      institution: 'Westpac',
+      accountType: 'bank',
+      accountReference: 'acct ending 1234',
+    })
+    await addAsset(page, 'crypto', 'Hardware wallet', {
+      network: 'bitcoin',
+      custodyType: 'self_custody_hardware',
+      publicAddress: 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq',
+      hardwareLocation: 'Safe in the study',
+    })
+    await expect(page.getByTestId('asset-count')).toHaveText('2')
+
+    const egress = bodies.join('\n')
+    expect(egress).not.toContain(CANARY)
+    expect(egress).not.toContain(PASSWORD)
+    expect(egress).not.toContain('Safe in the study')
+  })
+
+  test('anti-custody guardrail blocks seed phrases and passwords', async ({ page }) => {
+    await login(page, HOST, EMAIL, PASSWORD)
+    await page.getByTestId('add-asset').click()
+    const form = page.getByTestId('asset-form')
+    await form.locator('select[name=category]').selectOption('crypto')
+    await form.locator('input[name=title]').fill('Bad entry')
+    await form.locator('select[name=network]').selectOption('bitcoin')
+    await form.locator('select[name=custodyType]').selectOption('self_custody_software')
+    await form.locator('textarea[name=notes]').fill('abandon ability able about above absent absorb abstract absurd abuse access accident')
+    await expect(form.getByText(/looks like a wallet seed/i)).toBeVisible()
+    await expect(form.getByRole('button', { name: 'Encrypt & save' })).toBeDisabled()
+    await form.locator('textarea[name=notes]').fill('password: hunter2')
+    await expect(form.getByText(/looks like a password/i)).toBeVisible()
+    await form.locator('textarea[name=notes]').fill('Backup kept with my sister')
+    await expect(form.getByRole('button', { name: 'Encrypt & save' })).toBeEnabled()
+  })
+
+  test('second device signs in, decrypts, and can be revoked', async ({ browser }) => {
+    const laptop = await (await browser.newContext()).newPage()
+    const phone = await (await browser.newContext()).newPage()
+    await login(laptop, HOST, EMAIL, PASSWORD)
+    await login(phone, HOST, EMAIL, PASSWORD)
+    await expect(phone.getByTestId('asset-card')).toHaveCount(2)
+
+    await laptop.getByRole('link', { name: 'Devices & recovery' }).click() // in-app: a full reload would lock the vault
+    await expect(laptop.getByTestId('device-row').first()).toBeVisible()
+    const others = laptop.getByTestId('device-row').filter({ has: laptop.getByRole('button', { name: 'Revoke' }) })
+    const count = await others.count()
+    for (let i = 0; i < count; i++) await others.first().getByRole('button', { name: 'Revoke' }).click()
+    await expect(others).toHaveCount(0)
+
+    // The revoked phone's next API call fails, and it drops back to signed-out.
+    await phone.reload()
+    await expect(phone.getByRole('link', { name: 'Sign in' })).toBeVisible()
+  })
+
+  test('reload locks the vault, and the password unlocks it again', async ({ page }) => {
+    await login(page, HOST, EMAIL, PASSWORD)
+    await expect(page.getByTestId('asset-card')).toHaveCount(2)
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Unlock your vault' })).toBeVisible()
+    await page.fill('input[name=password]', PASSWORD)
+    await page.getByRole('button', { name: 'Unlock' }).click()
+    await expect(page.getByTestId('asset-card')).toHaveCount(2)
+  })
+
+  test('law-firm features do not exist in personal mode', async ({ page }) => {
+    await page.goto(url(HOST, '/recover'))
+    await expect(page.getByRole('heading', { name: 'Not found' })).toBeVisible()
+    await page.goto(url(HOST, '/firm'))
+    await expect(page.getByRole('heading', { name: 'Not found' })).toBeVisible()
+    const res = await page.request.post(url(HOST, '/api/recover/claim'), { data: {} })
+    expect(res.status()).toBe(404)
+  })
+
+  test('forgotten password: offline recovery key restores access', async ({ page }) => {
+    await page.goto(url(HOST, '/forgot'))
+    await page.fill('input[name=email]', EMAIL)
+    await page.fill('textarea[name=recoveryKey]', recoveryKey.toLowerCase())
+    await page.fill('input[name=password]', 'a brand new password')
+    await page.getByRole('button', { name: 'Recover vault' }).click()
+    await expect(page.getByTestId('asset-card')).toHaveCount(2)
+  })
+})

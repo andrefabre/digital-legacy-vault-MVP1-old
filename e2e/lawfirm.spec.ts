@@ -1,0 +1,152 @@
+import { expect, test, type Browser, type Page } from '@playwright/test'
+import { acceptRecoveryKit, addAsset, linkFromMail, login, registerViaForm, url } from './helpers'
+
+const HOST = 'harbour.localhost'
+const ADMIN = { email: 'admin@harbour.test', password: 'harbour admin password' }
+const CUSTODY = 'harbour custody passphrase'
+
+async function newPage(browser: Browser): Promise<Page> {
+  return (await browser.newContext()).newPage()
+}
+
+/** Firm invites a client, and the client registers, adds an asset and issues an estate packet. Returns Share A. */
+async function onboardClient(admin: Page, browser: Browser, name: string, email: string): Promise<{ client: Page; shareA: string }> {
+  await admin.goto(url(HOST, '/firm'))
+  await admin.fill('input[name=inviteName]', name)
+  await admin.fill('input[name=inviteEmail]', email)
+  await admin.getByRole('button', { name: 'Send invite' }).click()
+  const link = await admin.getByTestId('invite-link').textContent()
+
+  const client = await newPage(browser)
+  await client.goto(link!)
+  await expect(client.getByRole('heading', { name: /Join Harbour/ })).toBeVisible()
+  await registerViaForm(client, { name, password: `${name} secret pw` })
+  await acceptRecoveryKit(client)
+  await expect(client.getByText(/haven't created your/)).toBeVisible()
+  await addAsset(client, 'crypto', `${name} BTC cold storage`, {
+    network: 'bitcoin',
+    custodyType: 'self_custody_hardware',
+    publicAddress: 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq',
+    hardwareLocation: 'Ledger in the home safe',
+  })
+  await addAsset(client, 'digital_ip', `${name} domain`, { assetType: 'domain', identifier: 'example.com.au' })
+  await client.getByRole('link', { name: 'Estate packet' }).click()
+  await client.getByTestId('issue-packet').click()
+  const shareA = (await client.getByTestId('share-a').textContent())!.trim()
+  expect(shareA).toMatch(/^DLV1-A-/)
+  return { client, shareA }
+}
+
+/** Opens a release case for a client and returns the one-time case code. */
+async function openReleaseCase(admin: Page, clientName: string, executorEmail: string): Promise<string> {
+  await admin.goto(url(HOST, '/firm'))
+  await admin.getByTestId('client-row').filter({ hasText: clientName }).getByRole('button', { name: 'Open release case' }).click()
+  await admin.fill('input[name=executorName]', 'Eve Executor')
+  await admin.fill('input[name=executorEmail]', executorEmail)
+  await admin.getByRole('button', { name: /Open case/ }).click()
+  return (await admin.getByTestId('case-code').textContent())!.trim()
+}
+
+async function verifyAndReleaseB(admin: Page, clientName: string) {
+  await admin.goto(url(HOST, '/firm'))
+  await admin.getByRole('row').filter({ hasText: clientName }).getByRole('link', { name: /View case|Manage/ }).first().click()
+  await admin.fill('input[name=dcRef]', 'WA BDM 2026/000123')
+  await admin.fill('input[name=willRef]', 'Will dated 1 March 2024')
+  await admin.check('input[name=dcSighted]')
+  await admin.check('input[name=willOk]')
+  await admin.getByRole('button', { name: 'Record verification' }).click()
+  await admin.fill('input[name=custodyPass]', CUSTODY)
+  await admin.getByRole('button', { name: 'Release Share B to executor' }).click()
+  await expect(admin.getByText('Share B released', { exact: true })).toBeVisible()
+}
+
+test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
+  let admin: Page
+
+  test('firm admin joins from the onboarding invite and generates firm keys in the browser', async ({ browser, request }) => {
+    admin = await newPage(browser)
+    const link = await linkFromMail(request, ADMIN.email, '/register?invite=')
+    await admin.goto(link)
+    await expect(admin.getByTestId('mode-pill')).toHaveText('Law firm portal')
+    await expect(admin.locator('.brand')).toContainText('Harbour & Co Lawyers')
+    await registerViaForm(admin, { name: 'Hana Harbour', password: ADMIN.password })
+    await expect(admin.getByRole('heading', { name: /firm portal/ })).toBeVisible()
+    await admin.fill('input[name=custody]', CUSTODY)
+    await admin.fill('input[name=custodyConfirm]', CUSTODY)
+    await admin.getByRole('button', { name: 'Generate firm keys' }).click()
+    await expect(admin.getByTestId('firm-key-setup')).toHaveCount(0)
+  })
+
+  test('clients are invite-only', async ({ page }) => {
+    await page.goto(url(HOST, '/register'))
+    await expect(page.getByText(/invite-only/)).toBeVisible()
+  })
+
+  test('standard path: executor combines Share A (packet) + Share B (firm) in the browser', async ({ browser, request }) => {
+    const { client, shareA } = await onboardClient(admin, browser, 'Alice Client', 'alice@client.test')
+    const code = await openReleaseCase(admin, 'Alice Client', 'eve@exec.test')
+
+    // The client is alerted in-app and by email.
+    await client.reload()
+    await client.fill('input[name=password]', 'Alice Client secret pw')
+    await client.getByRole('button', { name: 'Unlock' }).click()
+    await expect(client.getByTestId('release-alert')).toBeVisible()
+    expect((await linkFromMail(request, 'eve@exec.test', '/recover?code='))).toContain(encodeURIComponent(code))
+
+    const executor = await newPage(browser)
+    const bodies: string[] = []
+    executor.on('request', (r) => {
+      if (r.url().includes('/api/')) bodies.push(r.postData() ?? '')
+    })
+    await executor.goto(url(HOST, `/recover?code=${encodeURIComponent(code)}`))
+    await expect(executor.getByRole('heading', { name: 'Waiting for verification' })).toBeVisible()
+
+    await verifyAndReleaseB(admin, 'Alice Client')
+
+    await expect(executor.getByTestId('enter-share-a')).toBeVisible({ timeout: 20_000 })
+    await executor.fill('textarea[name=shareA]', shareA)
+    await executor.getByRole('button', { name: 'Open the asset schedule' }).click()
+    const schedule = executor.getByTestId('schedule')
+    await expect(schedule).toContainText('Alice Client BTC cold storage')
+    await expect(schedule).toContainText('bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq')
+    await expect(executor.getByText(/Share A\+B/)).toBeVisible()
+    expect(bodies.join('\n')).not.toContain(shareA) // Share A never leaves the executor's browser
+
+    const download = executor.waitForEvent('download')
+    await executor.getByRole('button', { name: 'Export CSV' }).click()
+    expect((await download).suggestedFilename()).toBe('asset-schedule-alice-client.csv')
+
+    await admin.goto(url(HOST, '/firm'))
+    await admin.getByTestId('verify-audit').click()
+    await expect(admin.getByText(/Chain intact/)).toBeVisible()
+  })
+
+  test('failover: lost packet → Share C after the 14-day cooling-off → B+C', async ({ browser }) => {
+    await onboardClient(admin, browser, 'Bob Client', 'bob@client.test')
+    const code = await openReleaseCase(admin, 'Bob Client', 'eve2@exec.test')
+    const executor = await newPage(browser)
+    await executor.goto(url(HOST, `/recover?code=${encodeURIComponent(code)}`))
+    await expect(executor.getByRole('heading', { name: 'Waiting for verification' })).toBeVisible()
+
+    await verifyAndReleaseB(admin, 'Bob Client')
+    await admin.fill('input[name=shareCReason]', 'Packet destroyed in a flood')
+    await admin.getByRole('button', { name: /Request Share C/ }).click()
+    await expect(admin.getByText('Cooling-off', { exact: true })).toBeVisible()
+
+    await expect(executor.getByText(/14-day cooling-off, ending/)).toBeVisible({ timeout: 20_000 })
+    admin.once('dialog', (d) => d.accept())
+    await admin.getByTestId('advance-14').click()
+    await executor.reload()
+    await executor.getByTestId('decrypt-bc').click()
+    await expect(executor.getByTestId('schedule')).toContainText('Bob Client domain')
+    await expect(executor.getByText(/Share B\+C/)).toBeVisible()
+    await admin.request.post(url('localhost', '/api/dev/clock'), { data: { reset: true } })
+  })
+
+  test('tenant isolation: another firm domain has its own branding and none of this data', async ({ page }) => {
+    await page.goto(url('summit.localhost'))
+    await expect(page.locator('.brand')).toContainText('Summit Estate Law')
+    await login(page, 'summit.localhost', ADMIN.email, ADMIN.password)
+    await expect(page.getByRole('alert')).toContainText(/incorrect/i)
+  })
+})

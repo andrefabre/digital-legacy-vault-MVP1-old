@@ -10,14 +10,16 @@
   ],
   "scripts": {
     "dev": "concurrently -k -n server,web -c blue,magenta \"npm:dev -w @vault/server\" \"npm:dev -w @vault/web\"",
-    "seed": "npm run seed -w @vault/server",
+    "seed": "npm run seed -w @vault/server --",
     "reset": "npm run reset -w @vault/server",
     "tenant:create": "npm run tenant:create -w @vault/server --",
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
     "typecheck": "tsc -p packages/client-core && tsc -p packages/crypto-sdk && tsc -p packages/shared && tsc -p apps/server && tsc -p apps/web",
-    "build": "npm run build -w @vault/web"
+    "build": "npm run build -w @vault/web",
+    "seed:demo": "npm run seed -w @vault/server -- --demo",
+    "setup": "npm run reset && npm run seed:demo"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

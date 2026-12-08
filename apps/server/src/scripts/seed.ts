@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import {
   Api,
   getConfig,
-  issueEstatePacket,
+  issueAndStorePacket,
   ready,
   register,
   saveVault,
@@ -142,7 +142,8 @@ if (flag('demo')) {
     const alice = client('harbour.localhost')
     const reg = await register(alice, { email: 'alice@client.test', password: DEMO_PASSWORD, displayName: 'Alice Client', deviceLabel: 'Seed script', inviteCode: clientCode, createVault: true, mode: 'LAW_FIRM_WHITE_LABEL' })
     const vault = await saveVault(alice, reg.vault!, { ...reg.vault!.payload, assets: sampleAssets() })
-    const packet = await issueEstatePacket(alice, vault, await getConfig(alice))
+    const issued = await issueAndStorePacket(alice, vault, await getConfig(alice))
+    const packet = issued.payload.estatePacket!
     const shareFile = join(dataDir, 'demo-share-A-alice.txt')
     writeFileSync(shareFile, `${packet.shareA}\n`)
     // A second, packet-less client, so the "invite → onboard" path can be tried by hand.

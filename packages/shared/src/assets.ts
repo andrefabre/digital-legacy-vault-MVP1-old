@@ -231,6 +231,12 @@ export interface VaultPayload {
   schema: 1
   owner: { displayName: string }
   assets: Asset[]
+  /**
+   * LAW_FIRM_WHITE_LABEL: copy of the current Share A so the owner can reprint
+   * the packet. Safe inside the VEK-encrypted payload: anyone who can read
+   * this already holds the VEK.
+   */
+  estatePacket?: { shareSetId: string; shareA: string; issuedAt: string }
 }
 
 export function emptyVault(displayName: string): VaultPayload {

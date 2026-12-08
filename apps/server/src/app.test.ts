@@ -19,6 +19,7 @@ import {
   refreshVault,
   register,
   releaseShareB,
+  rotateRecoveryKey,
   saveVault,
   setupFirmKeys,
   unlockFirmKeys,
@@ -202,6 +203,17 @@ describe('PERSONAL_ONLY mode', () => {
     const again = client(host)
     await login(again, 'forgetful@example.com', 'brand new password 2', 'x')
     expect((await unlockVault(again, 'brand new password 2')).payload.assets).toHaveLength(1)
+  })
+
+  it('rotating the recovery key retires the old one', async () => {
+    const api = client(host)
+    const r = await register(api, {
+      email: 'rotator@example.com', password: 'rotator password 1', displayName: 'Rotator', deviceLabel: 'x', createVault: true, kdfParams: TEST_KDF_PARAMS, mode: 'PERSONAL_ONLY',
+    })
+    const newKey = await rotateRecoveryKey(api, r.vault!)
+    const input = { email: 'rotator@example.com', newPassword: 'rotator password 2', deviceLabel: 'x', kdfParams: TEST_KDF_PARAMS, mode: 'PERSONAL_ONLY' as const }
+    await expectStatus(recoverWithRecoveryKey(client(host), { ...input, recoveryKey: r.recoveryKey! }), 401)
+    await expect(recoverWithRecoveryKey(client(host), { ...input, recoveryKey: newKey })).resolves.toBeTruthy()
   })
 })
 

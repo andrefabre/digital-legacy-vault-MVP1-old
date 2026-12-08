@@ -86,6 +86,28 @@ vaultRoutes.put('/blob', async (c) => {
   return c.json({ version })
 })
 
+/** Rotate the offline recovery key: the client rewraps the VEK under a new RK. */
+vaultRoutes.put('/recovery-key', async (c) => {
+  const b = await body(c)
+  const encRkVek = envelope(b.encRkVek, 'encRkVek', 200)
+  const recoveryVerifier = b64(b.recoveryVerifier, 'recoveryVerifier', 64)
+  const ctx = c.get('ctx')
+  await ctx.db.withTenant(c.get('tenant').id, async (q) => {
+    const vaultId = await ownVaultId(q, c.get('auth').userId)
+    const now = ctx.clock.now()
+    await q.query('update vault_keys set enc_rk_vek = $1, recovery_verifier = $2, updated_at = $3 where vault_id = $4', [
+      JSON.stringify(encRkVek),
+      recoveryVerifier,
+      now,
+      vaultId,
+    ])
+    if (c.get('features').auditLog) {
+      await appendAudit(q, c.get('tenant').id, now, { actor: `owner:${c.get('auth').email}`, action: 'recovery_key_rotated', vaultId })
+    }
+  })
+  return c.json({ ok: true })
+})
+
 // ---------------------------------------------------------------------------
 // LAW_FIRM_WHITE_LABEL: estate packet + release visibility for the owner
 // ---------------------------------------------------------------------------
