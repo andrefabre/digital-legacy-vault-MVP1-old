@@ -4,6 +4,7 @@
  * mathematically useless, and the firm never holds Share A or Share C.
  */
 import { Hono } from 'hono'
+import { keyFingerprint, normaliseFingerprint } from '@vault/crypto-sdk'
 import { COOLING_OFF_DAYS, type FirmClientDTO, type InviteDTO, type Role } from '@vault/shared'
 import { appendAudit, listAudit, verifyChain } from '../audit.ts'
 import { linkFor, newHumanCode, normaliseCode, sendMail, sha256b64, type AppContext } from '../context.ts'
@@ -33,7 +34,7 @@ firmRoutes.post('/keys', requireAuth('firm_admin'), async (c) => {
   const publicKey = b64(b.publicKey, 'publicKey', 64)
   const wrappedPrivateKey = envelope(b.wrappedPrivateKey, 'wrappedPrivateKey', 200)
   const kdf = (b.kdf ?? {}) as Record<string, unknown>
-  const kdfRecord = { salt: b64(kdf.salt, 'kdf.salt', 64), params: kdfParams(kdf.params) }
+  const kdfRecord = { salt: b64(kdf.salt, 'kdf.salt', 64), params: kdfParams(kdf.params, c.get('ctx').allowWeakKdf) }
   // tenants is not RLS-scoped (it is looked up by Host), so update via the superuser handle, guarded by id.
   const r = await ctx.db.admin.query(
     'update tenants set firm_public_key = $1, firm_private_key_wrapped = $2, firm_key_kdf = $3 where id = $4 and firm_public_key is null',
@@ -213,7 +214,8 @@ firmRoutes.post('/release-cases', async (c) => {
       `Important: a release request was opened for your vault`,
       `${tenant.name} has opened an estate release case for your Digital Asset Vault (executor: ${executorName}).\n\nIf you are alive and did not expect this, sign in now and cancel it:\n${linkFor(ctx, tenant.domain, '/vault')}`,
     )
-    return { case: toCaseDTO(await loadCase(q, id)), caseCode: code, link }
+    // The one-time case code goes only to the executor's email, never back to firm staff.
+    return { case: toCaseDTO(await loadCase(q, id)) }
   })
   return c.json(res, 201)
 })
@@ -245,6 +247,7 @@ firmRoutes.post('/release-cases/:id/verify', async (c) => {
   const b = await body(c)
   const deathCertificateRef = str(b.deathCertificateRef, 'deathCertificateRef', 120)
   const willRef = str(b.willRef, 'willRef', 120)
+  const presentedFingerprint = normaliseFingerprint(str(b.executorKeyFingerprint, 'executorKeyFingerprint', 40))
   if (b.deathCertificateSighted !== true || b.willUnrevokedConfirmed !== true) {
     fail(422, 'Confirm you sighted the Certified Death Certificate and confirmed the Will is the last unrevoked Will')
   }
@@ -255,6 +258,10 @@ firmRoutes.post('/release-cases/:id/verify', async (c) => {
     if (rc.cancelled_at) fail(409, 'This case was cancelled')
     if (!rc.executor_public_key) fail(409, 'The executor has not opened their recovery link yet')
     if (rc.verified_at) fail(409, 'Already verified')
+    if (rc.created_by === c.get('auth').userId) fail(403, 'Separation of duties: a different firm user must verify the documents than the one who opened the case.')
+    if (presentedFingerprint !== keyFingerprint(rc.executor_public_key!)) {
+      fail(422, "The device fingerprint doesn't match the device that opened this case. If the executor didn't open it themselves, cancel this case and open a new one.")
+    }
     const now = ctx.clock.now()
     await q.query('update release_cases set death_certificate_ref = $1, will_ref = $2, verified_by = $3, verified_at = $4 where id = $5', [
       deathCertificateRef,
@@ -267,7 +274,7 @@ firmRoutes.post('/release-cases/:id/verify', async (c) => {
       actor: actor(c),
       action: 'death_certificate_and_will_verified',
       vaultId: rc.vault_id,
-      details: { caseId: id, deathCertificateRef, willRef },
+      details: { caseId: id, deathCertificateRef, willRef, executorKeyFingerprint: presentedFingerprint },
     })
     return toCaseDTO(await loadCase(q, id))
   })
@@ -315,6 +322,8 @@ firmRoutes.post('/release-cases/:id/request-share-c', async (c) => {
     const rc = await loadCase(q, id)
     if (rc.cancelled_at) fail(409, 'This case was cancelled')
     if (!rc.verified_at) fail(409, 'Verify the Death Certificate and Will first')
+    if (c.get('auth').role !== 'firm_admin') fail(403, 'Only a firm admin can request the escrow share.')
+    if (rc.created_by === c.get('auth').userId) fail(403, 'Separation of duties: the user who opened the case cannot request the escrow share.')
     if (rc.share_c_requested_at) fail(409, 'Share C was already requested')
     const now = ctx.clock.now()
     const endsAt = new Date(now.getTime() + COOLING_OFF_DAYS * 86_400_000)
@@ -345,7 +354,7 @@ firmRoutes.post('/release-cases/:id/cancel', async (c) => {
   const tenant = c.get('tenant')
   const dto = await ctx.db.withTenant(tenant.id, async (q) => {
     const rc = await loadCase(q, id)
-    if (rc.cancelled_at || rc.completed_at) fail(409, 'Case is already closed')
+    if (rc.cancelled_at) fail(409, 'Case is already cancelled')
     const now = ctx.clock.now()
     await q.query('update release_cases set cancelled_at = $1, cancel_reason = $2 where id = $3', [now, reason, id])
     await appendAudit(q, tenant.id, now, { actor: actor(c), action: 'release_cancelled_by_firm', vaultId: rc.vault_id, details: { caseId: id, reason } })

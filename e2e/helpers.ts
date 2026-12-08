@@ -11,7 +11,7 @@ export interface Mail {
 }
 
 export async function mailbox(request: APIRequestContext): Promise<Mail[]> {
-  const res = await request.get(url('localhost', '/api/dev/mailbox'))
+  const res = await request.get(url('localhost', '/api/dev/mailbox'), { headers: { 'x-dev-tools': '1' } })
   return (await res.json()).mail
 }
 

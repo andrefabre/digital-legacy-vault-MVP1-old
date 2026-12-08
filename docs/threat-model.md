@@ -1,0 +1,73 @@
+# Threat model and security review
+
+Scope: the v2 prototype on `v2-zk-registry`. The review was run on 2026-12-08
+with the agentic-workflow `security-auditor` persona; findings and their
+status are below.
+
+## Assets and who must never see them
+
+| Asset | Platform (server/DB) | Firm staff | Executor (before release) |
+| --- | --- | --- | --- |
+| Vault plaintext (asset map) | ✗ never | ✗ never | ✗ |
+| Password / MK | ✗ (OPAQUE + client-side Argon2id) | ✗ | ✗ |
+| VEK | ✗ (only wrapped forms) | ✗ | ✗ |
+| Offline recovery key | ✗ (only SHA-256 of a derived auth key) | ✗ | ✗ |
+| Share A | ✗ (printed only) | ✗ | holds the paper packet |
+| Share B | sealed only | can open with the custody passphrase | sealed to their device key after verification |
+| Share C | can open with the escrow key | ✗ | sealed to their device key after cooling-off |
+
+**Operational metadata that is visible on purpose:** account email and
+display name, role, vault id and status, packet issue date, device labels,
+release-case parties and timestamps, and audit entries. Firms need these to
+run the practice, and the emails need them for alerts.
+
+## Trust boundaries and residual risks
+
+1. **Collusion of two share holders.**
+   - The firm plus the platform (B+C) can reconstruct a VEK.
+   - Mitigations: the 14-day cooling-off, owner alerts with a one-click
+     cancel that also withdraws the ciphertext, separation of duties inside
+     the firm, and the hash-chained audit log.
+   - Residual risk: a platform operator who bypasses its own code could
+     release C early. Production needs the escrow key in an HSM, with the
+     release policy enforced there.
+2. **Malicious or compromised server (key substitution).**
+   - The client trusts the server-supplied firm public key, and staff trust
+     the server-relayed executor key.
+   - Mitigations shipped: the executor's device-key **fingerprint is
+     confirmed in person** at verification (the server enforces it), and the
+     **firm key fingerprint is printed on the estate packet** and shown in
+     the firm portal for comparison.
+   - Still open: pinning or signing the firm key (#13).
+3. **Executor device.** The ephemeral private key lives in `localStorage` on
+   the executor's browser. XSS on the tenant origin would expose it. No XSS
+   sinks were found (no `dangerouslySetInnerHTML`; links are scheme-checked).
+4. **Owner device.** The session token is in `localStorage`. The VEK is in
+   memory only and is re-derived from the password after a reload.
+5. **Audit log.** It is tamper-evident against the application role (no
+   UPDATE grant, chained hashes). It is *not* proof against a database
+   superuser, who could rewrite the whole chain. External anchoring is
+   tracked in #14.
+6. **Guardrail.** Heuristics catch honest mistakes, not deliberate
+   obfuscation (for example a seed phrase spelled with typos).
+
+## Security review findings (2026-12-08)
+
+| # | Finding | Severity | Status |
+| --- | --- | --- | --- |
+| 1 | Executor-reported "decrypted" event closed the case, which blocked the owner's cancel while the sweep still released Share C | High | **Fixed.** The event is informational and never closes a case with C cooling off; owners can cancel any uncancelled case; the sweep skips completed cases. Regression test added |
+| 2 | One firm user could open, verify and release a case to themselves (and saw the case code) | High | **Fixed.** The opener can't verify; only an admin who didn't open the case can request Share C; the case code goes only to the executor's email. A second-approver workflow for C is tracked in #10 |
+| 3 | Dev tools on by default and reachable by CSRF / DNS rebinding (mailbox leaks invite and case codes; clock releases every Share C) | High | **Fixed.** Opt-in (`--dev-tools` / `DEV_TOOLS=1`); every request needs an `x-dev-tools: 1` header (forces a CORS preflight that is never granted) and a `*.localhost` Host. Test added |
+| 4 | Rate limit keyed on client-controlled `X-Forwarded-For`; unbounded pending-state maps | Medium | **Fixed.** XFF is only trusted with `TRUST_PROXY=1`; per-account limits on login and recovery; maps are bounded |
+| 5 | KDF params accepted down to 8 KiB/1 pass (weak wrapping of the shared firm key) or up to 1 GiB (unusable for other staff) | Medium | **Fixed.** Floor of 64 MiB and 2 passes, ceiling of 256 MiB (tests opt into weak params via `ALLOW_WEAK_KDF`). Firm key rotation is tracked in #11 |
+| 6 | Sessions never expire; staff can't be deactivated | Medium | Open: #11 |
+| 7 | Audit gaps (staff sign-in, wrapped-key and Share B fetches, claim conflicts, revocations, dev clock); no owner view of their own audit trail | Low–Med | Open: #12 |
+| 8 | `register/start` revealed existing accounts before checking the invite | Low | **Fixed.** The invite is checked first on invite-only tenants |
+| 9 | CSV formula guard missed leading whitespace, newlines, `%` and fullwidth forms | Low | **Fixed.** Values are NFKC-normalised and trimmed before the check. Test added |
+| 10 | Server key substitution (firm key / executor key) | High (design) | **Partly fixed:** executor fingerprint (enforced) and firm fingerprint on the packet. Pinning or signing: #13 |
+| 11 | Audit chain rewritable by a DB superuser | Design | Open: #14 |
+| 12 | Escrow key on disk, tokens in localStorage, shared custody passphrase, repeated case reopening | Accepted for the prototype | Documented in the architecture doc's "Not yet built" section |
+
+Before any real client data is entered, plan an independent penetration test
+and cryptographic design review. The spec suggests funding this through the
+WA Innovation Booster Grant.

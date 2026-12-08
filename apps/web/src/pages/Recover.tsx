@@ -135,6 +135,17 @@ export function Recover() {
         <CaseBadge status={view.status} />
       </div>
       {error && <Alert kind="error">{error}</Alert>}
+      {view.executorKeyFingerprint && view.status !== 'cancelled' && !shareB && !shareC && (
+        <div className="card">
+          <h2>Your device fingerprint</h2>
+          <div className="secret" data-testid="device-fingerprint" style={{ fontSize: '1.4rem', textAlign: 'center' }}>
+            {view.executorKeyFingerprint}
+          </div>
+          <p className="small muted" style={{ marginTop: '0.5rem' }}>
+            Read this out (or show this screen) to {view.firmName} when you present the documents. The firm types it in to confirm the shares go to <em>your</em> device and not to someone who intercepted your link.
+          </p>
+        </div>
+      )}
       <Alert kind="info">
         Use this same browser on this device until you finish. Your device key is stored here, and clearing site data means the firm must reissue the case.
       </Alert>
@@ -188,7 +199,7 @@ export function Recover() {
 export function DevMailbox() {
   const [mail, setMail] = useState<{ id: string; tenantSlug: string; to: string; subject: string; body: string; createdAt: string }[]>([])
   const [open, setOpen] = useState<string | null>(null)
-  const load = () => fetch('/api/dev/mailbox').then((r) => r.json()).then((j) => setMail(j.mail ?? []))
+  const load = () => fetch('/api/dev/mailbox', { headers: { 'x-dev-tools': '1' } }).then((r) => r.json()).then((j) => setMail(j.mail ?? []))
   useEffect(() => {
     load()
   }, [])

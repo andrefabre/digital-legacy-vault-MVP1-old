@@ -10,7 +10,7 @@ import type { AuthResult, DeviceSessionDTO, NewVaultDTO, Role, SessionUser } fro
 import { appendAudit } from '../audit.ts'
 import { linkFor, newToken, normaliseCode, safeEqual, sendMail, sha256b64 } from '../context.ts'
 import type { Q } from '../db.ts'
-import { b64, body, email, envelope, fail, iso, kdfParams, rateLimit, requireAuth, str, uuid, type C, type Env } from '../http.ts'
+import { b64, body, checkLimit, email, envelope, fail, iso, kdfParams, rateLimit, requireAuth, str, uuid, type C, type Env } from '../http.ts'
 
 interface PendingLogin {
   serverLoginState: string
@@ -72,12 +72,12 @@ export async function loadSessionUser(q: Q, userId: string): Promise<SessionUser
   return { id: u.id, email: u.email, role: u.role, displayName: u.display_name, tenantId: u.tenant_id, vaultId: u.vault_id }
 }
 
-function parseNewVault(v: unknown): NewVaultDTO {
+function parseNewVault(v: unknown, allowWeak: boolean): NewVaultDTO {
   const x = (v ?? {}) as Record<string, unknown>
   return {
     vaultId: uuid(x.vaultId, 'vault.vaultId'),
     kdfSalt: b64(x.kdfSalt, 'vault.kdfSalt', 64),
-    kdfParams: kdfParams(x.kdfParams),
+    kdfParams: kdfParams(x.kdfParams, allowWeak),
     encMkVek: envelope(x.encMkVek, 'vault.encMkVek', 200),
     encRkVek: envelope(x.encRkVek, 'vault.encRkVek', 200),
     recoveryVerifier: b64(x.recoveryVerifier, 'vault.recoveryVerifier', 64),
@@ -95,11 +95,12 @@ authRoutes.post('/register/start', rateLimit('register', 30), async (c) => {
   const registrationRequest = b64(b.registrationRequest, 'registrationRequest', 200)
   const inviteCode = str(b.inviteCode, 'inviteCode', 64, { optional: true })
   await ctx.db.withTenant(tenant.id, async (q) => {
-    const exists = await q.query('select 1 from users where email = $1', [mail])
-    if (exists.rows.length) fail(409, 'An account with that email already exists. Sign in instead.')
+    // Invite first, so an invite-only tenant doesn't reveal which emails already have accounts.
     if (!c.get('features').openRegistration && !(await findInvite(q, inviteCode, mail))) {
       fail(403, `${tenant.name} vaults are invite-only. Use the invite link sent by the firm (the email must match the invite).`)
     }
+    const exists = await q.query('select 1 from users where email = $1', [mail])
+    if (exists.rows.length) fail(409, 'An account with that email already exists. Sign in instead.')
   })
   const { registrationResponse } = opaque.server.createRegistrationResponse({
     serverSetup: ctx.secrets.opaqueServerSetup,
@@ -126,7 +127,7 @@ authRoutes.post('/register/finish', rateLimit('register', 30), async (c) => {
     const invite = await findInvite(q, inviteCode, mail)
     if (!features.openRegistration && !invite) fail(403, 'A valid invite is required.')
     const role: Role = invite?.role ?? 'owner'
-    const vault = role === 'owner' ? parseNewVault(b.vault) : null
+    const vault = role === 'owner' ? parseNewVault(b.vault, ctx.allowWeakKdf) : null
 
     const u = await q.query<{ id: string }>(
       'insert into users (tenant_id, email, display_name, role, opaque_record) values ($1,$2,$3,$4,$5) returning id',
@@ -176,6 +177,8 @@ authRoutes.post('/login/start', rateLimit('login', 30), async (c) => {
   const b = await body(c)
   const mail = email(b.email)
   const startLoginRequest = b64(b.startLoginRequest, 'startLoginRequest', 200)
+  if (ctx.rateLimit && !checkLimit(`login-acct:${tenant.id}:${mail}`, 10)) fail(429, 'Too many sign-in attempts for this account. Wait a minute.')
+  if (pendingLogins.size > 10_000) pendingLogins.clear()
   const user = await ctx.db.withTenant(tenant.id, async (q) => {
     const r = await q.query<{ id: string; opaque_record: string }>('select id, opaque_record from users where email = $1', [mail])
     return r.rows[0] ?? null
@@ -245,6 +248,8 @@ authRoutes.post('/recover/start', rateLimit('recover', 10), async (c) => {
   const b = await body(c)
   const mail = email(b.email)
   const recoveryAuthKey = b64(b.recoveryAuthKey, 'recoveryAuthKey', 64)
+  if (ctx.rateLimit && !checkLimit(`recover-acct:${tenant.id}:${mail}`, 5)) fail(429, 'Too many recovery attempts for this account. Wait a minute.')
+  if (pendingRecoveries.size > 10_000) pendingRecoveries.clear()
   const registrationRequest = b64(b.registrationRequest, 'registrationRequest', 200)
   const found = await ctx.db.withTenant(tenant.id, async (q) => {
     const r = await q.query<{ id: string; vault_id: string; recovery_verifier: string; enc_rk_vek: unknown }>(
@@ -277,7 +282,7 @@ authRoutes.post('/recover/finish', rateLimit('recover', 10), async (c) => {
   if (!pending || pending.tenantId !== tenant.id || pending.expires < Date.now()) return fail(401, 'Recovery session expired. Start again.')
   const registrationRecord = b64(b.registrationRecord, 'registrationRecord', 500)
   const kdfSalt = b64(b.kdfSalt, 'kdfSalt', 64)
-  const params = kdfParams(b.kdfParams)
+  const params = kdfParams(b.kdfParams, c.get('ctx').allowWeakKdf)
   const encMkVek = envelope(b.encMkVek, 'encMkVek', 200)
   const deviceLabel = str(b.deviceLabel, 'deviceLabel', 120, { optional: true })
   const result = await ctx.db.withTenant(tenant.id, async (q): Promise<AuthResult> => {

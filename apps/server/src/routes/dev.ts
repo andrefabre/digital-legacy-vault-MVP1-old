@@ -1,15 +1,26 @@
 /**
- * Local-testing helpers, mounted only when DEV_TOOLS=1. They are never part of
+ * Local-testing helpers, mounted only when DEV_TOOLS=1 or --dev-tools.
+ * Every request must carry `x-dev-tools: 1` (a custom header forces a CORS preflight, which
+ * this API never grants, so other websites can't drive these routes) and target a *.localhost host
+ * (which blocks DNS-rebinding). They are never part of
  * a production deployment:
  *  - a mailbox that shows every "email" the app would have sent (no email service, $0)
  *  - a clock you can move forward to test the 14-day Share C cooling-off
  */
 import { Hono } from 'hono'
 import type { DevMail } from '@vault/shared'
-import { iso, type Env } from '../http.ts'
+import { hostOf, iso, type Env } from '../http.ts'
 import { sweepAllTenants } from '../release.ts'
 
 export const devRoutes = new Hono<Env>()
+
+devRoutes.use('*', async (c, next) => {
+  const host = hostOf(c)
+  if (c.req.header('x-dev-tools') !== '1' || !(host === 'localhost' || host === '127.0.0.1' || host.endsWith('.localhost'))) {
+    return c.json({ error: 'Not found' }, 404)
+  }
+  await next()
+})
 
 devRoutes.get('/mailbox', async (c) => {
   const r = await c.get('ctx').db.admin.query<{ id: string; slug: string; to_email: string; subject: string; body: string; created_at: Date }>(

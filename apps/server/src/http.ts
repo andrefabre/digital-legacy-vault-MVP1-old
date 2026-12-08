@@ -103,14 +103,24 @@ export const rateLimit =
   (name: string, max: number, windowMs = 60_000): MiddlewareHandler<Env> =>
   async (c, next) => {
     if (!c.get('ctx').rateLimit) return next()
-    const ip = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? 'local'
+    const ip = (process.env.TRUST_PROXY === '1' && c.req.header('x-forwarded-for')?.split(',')[0]?.trim()) || 'direct'
     const key = `${name}:${hostOf(c)}:${ip}`
-    const now = Date.now()
-    const b = buckets.get(key)
-    if (!b || b.resetAt < now) buckets.set(key, { count: 1, resetAt: now + windowMs })
-    else if (++b.count > max) return c.json({ error: 'Too many attempts. Wait a minute and try again.', code: 'rate_limited' }, 429)
+    if (!checkLimit(key, max, windowMs)) return c.json({ error: 'Too many attempts. Wait a minute and try again.', code: 'rate_limited' }, 429)
     await next()
   }
+
+/** Returns false when the key has exceeded max hits in the window. Also used for per-account limits. */
+export function checkLimit(key: string, max: number, windowMs = 60_000): boolean {
+  const now = Date.now()
+  if (buckets.size > 50_000) for (const [k, v] of buckets) if (v.resetAt < now) buckets.delete(k)
+  if (buckets.size > 50_000) buckets.clear()
+  const b = buckets.get(key)
+  if (!b || b.resetAt < now) {
+    buckets.set(key, { count: 1, resetAt: now + windowMs })
+    return true
+  }
+  return ++b.count <= max
+}
 
 // ---------------------------------------------------------------------------
 // Input validation helpers
@@ -161,10 +171,16 @@ export function envelope(v: unknown, name: string, maxCt = 5_000_000): EnvelopeD
   return { v: 1, alg: 'xchacha20poly1305-ietf', nonce: b64(e.nonce, `${name}.nonce`, 64), ct: b64(e.ct, `${name}.ct`, maxCt) }
 }
 
-export function kdfParams(v: unknown): KdfParamsDTO {
+/**
+ * Argon2id bounds. The floor stops weak wrapping of keys that other people can download (the firm
+ * key); the ceiling stops a key that other users' browsers can't afford to unwrap. Tests and e2e opt
+ * into weak params (ALLOW_WEAK_KDF=1) for speed.
+ */
+export function kdfParams(v: unknown, allowWeak = false): KdfParamsDTO {
   const p = v as KdfParamsDTO
   if (!p || p.alg !== 'argon2id13' || !Number.isInteger(p.opsLimit) || !Number.isInteger(p.memLimit)) fail(422, 'kdfParams invalid')
-  if (p.opsLimit < 1 || p.opsLimit > 10 || p.memLimit < 8192 || p.memLimit > 1024 * 1024 * 1024) fail(422, 'kdfParams out of range')
+  const [minOps, minMem] = allowWeak ? [1, 8192] : [2, 64 * 1024 * 1024]
+  if (p.opsLimit < minOps || p.opsLimit > 10 || p.memLimit < minMem || p.memLimit > 256 * 1024 * 1024) fail(422, 'kdfParams out of range')
   return { alg: 'argon2id13', opsLimit: p.opsLimit, memLimit: p.memLimit }
 }
 

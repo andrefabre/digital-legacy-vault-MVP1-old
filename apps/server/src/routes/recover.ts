@@ -7,6 +7,7 @@
  * executor's browser.
  */
 import { Hono } from 'hono'
+import { keyFingerprint } from '@vault/crypto-sdk'
 import type { EnvelopeDTO, ExecutorCaseView } from '@vault/shared'
 import { appendAudit } from '../audit.ts'
 import { normaliseCode, sendMail, sha256b64 } from '../context.ts'
@@ -37,6 +38,7 @@ async function view(c: C, q: Q, rc: CaseRow): Promise<ExecutorCaseView> {
     executorName: rc.executor_name,
     status: deriveStatus(rc),
     executorKeyBound: !!rc.executor_public_key,
+    executorKeyFingerprint: rc.executor_public_key ? keyFingerprint(rc.executor_public_key) : null,
     coolingOffEndsAt: rc.cooling_off_ends_at ? rc.cooling_off_ends_at.toISOString() : null,
     shareBForExecutor: rc.cancelled_at ? null : rc.share_b_for_executor,
     shareCForExecutor: rc.cancelled_at ? null : rc.share_c_for_executor,
@@ -101,7 +103,8 @@ recoverRoutes.post('/case/events', async (c) => {
     if (rc.cancelled_at) fail(410, 'This release case was cancelled')
     if (!rc.share_b_released_at && !rc.share_c_released_at) fail(409, 'No share has been released yet')
     const now = ctx.clock.now()
-    if (event === 'vault_decrypted' && !rc.completed_at) {
+    // Informational only. It never closes a case whose Share C is still cooling off, so the owner's veto stays intact.
+    if (event === 'vault_decrypted' && !rc.completed_at && !(rc.share_c_requested_at && !rc.share_c_released_at)) {
       await q.query('update release_cases set completed_at = $1 where id = $2', [now, rc.id])
     }
     await appendAudit(q, tenant.id, now, {

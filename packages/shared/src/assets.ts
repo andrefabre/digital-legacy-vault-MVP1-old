@@ -236,7 +236,7 @@ export interface VaultPayload {
    * the packet. Safe inside the VEK-encrypted payload: anyone who can read
    * this already holds the VEK.
    */
-  estatePacket?: { shareSetId: string; shareA: string; issuedAt: string }
+  estatePacket?: { shareSetId: string; shareA: string; issuedAt: string; firmKeyFingerprint?: string }
 }
 
 export function emptyVault(displayName: string): VaultPayload {
@@ -303,7 +303,9 @@ const SCHEDULE_HEADERS: [keyof ScheduleRow, string][] = [
 
 function csvCell(value: string): string {
   // Neutralise spreadsheet formula injection, then RFC 4180 quote.
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
+  // Test after Unicode normalisation (fullwidth ＝) and trimming, so " =cmd" and "\n=cmd" are caught too.
+  const probe = value.normalize('NFKC').trimStart()
+  const safe = /^[=+\-@%\t\r\n]/.test(probe) || /^\s/.test(value) ? `'${value}` : value
   return `"${safe.replace(/"/g, '""')}"`
 }
 

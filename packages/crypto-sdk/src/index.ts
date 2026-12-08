@@ -370,6 +370,20 @@ export function randomId(bytes = 16): string {
   return toB64(s().randombytes_buf(bytes))
 }
 
+/**
+ * Short human-comparable fingerprint of a public key (60 bits, Crockford base32, e.g. "7K2Q-9XWM-AB3D").
+ * The executor reads it from their screen and the firm types it in, which binds the in-person
+ * identity check to the device key the shares get sealed to.
+ */
+export function keyFingerprint(publicKey: Uint8Array | string): string {
+  const pk = typeof publicKey === 'string' ? fromB64(publicKey) : publicKey
+  return group(base32Encode(s().crypto_hash_sha256(pk)).slice(0, 12))
+}
+
+export function normaliseFingerprint(text: string): string {
+  return group(text.toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1'))
+}
+
 /** SHA-256, used for the recovery verifier (server stores base64url(SHA-256(authKey))). */
 export function sha256(bytes: Uint8Array): Uint8Array {
   return s().crypto_hash_sha256(bytes)

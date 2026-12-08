@@ -146,6 +146,8 @@ export interface ReleaseCaseDTO {
   executorEmail: string
   status: ReleaseCaseStatus
   executorKeyBound: boolean
+  /** Fingerprint of the executor's device key, confirmed in person before verification. */
+  executorKeyFingerprint: string | null
   deathCertificateRef: string | null
   willRef: string | null
   verifiedBy: string | null
@@ -167,6 +169,7 @@ export interface ExecutorCaseView {
   executorName: string
   status: ReleaseCaseStatus
   executorKeyBound: boolean
+  executorKeyFingerprint: string | null
   coolingOffEndsAt: string | null
   /** Share B resealed to the executor's ephemeral public key (once released). */
   shareBForExecutor: string | null

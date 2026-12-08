@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
-import { releaseShareB, setupFirmKeys, unlockFirmKeys } from '@vault/client-core'
+import { keyFingerprint, releaseShareB, setupFirmKeys, unlockFirmKeys } from '@vault/client-core'
 import { COOLING_OFF_DAYS, type AuditEntryDTO, type AuditVerifyDTO, type FirmClientDTO, type InviteDTO, type ReleaseCaseDTO } from '@vault/shared'
 import { Alert, CaseBadge, Field, VaultBadge, fmtDate, useAction } from '../components/ui'
 import { api, kdfParams, useSession } from '../lib/session'
@@ -40,6 +40,11 @@ export function FirmHome() {
         </p>
       </div>
       {!config!.firmKeysConfigured && <FirmKeySetup />}
+      {config!.firmPublicKey && (
+        <p className="small muted" data-testid="firm-key-fingerprint">
+          Firm key fingerprint: <span className="mono">{keyFingerprint(config!.firmPublicKey)}</span>. It should match the fingerprint printed on clients' estate packets.
+        </p>
+      )}
       <div className="grid grid-3">
         <div className="card">
           <div className="muted small">Clients</div>
@@ -107,17 +112,14 @@ function ClientsTable({ clients, cases, onChange }: { clients: FirmClientDTO[]; 
   const [opening, setOpening] = useState<FirmClientDTO | null>(null)
   const [executorName, setExecutorName] = useState('')
   const [executorEmail, setExecutorEmail] = useState('')
-  const [created, setCreated] = useState<{ caseCode: string; link: string; case: ReleaseCaseDTO } | null>(null)
+  const [created, setCreated] = useState<{ case: ReleaseCaseDTO } | null>(null)
   const { busy, error, run } = useAction()
   return (
     <div className="card">
       <h2>Clients</h2>
       {created && (
         <Alert kind="ok">
-          Release case opened for <strong>{created.case.ownerName}</strong>. The executor was emailed this one-time case code (shown once):
-          <div className="secret" style={{ margin: '0.5rem 0' }} data-testid="case-code">
-            {created.caseCode}
-          </div>
+          Release case opened for <strong>{created.case.ownerName}</strong>. The one-time case code went <strong>only</strong> to the executor's email ({created.case.executorEmail}). Firm staff never see it.{' '}
           <span className="small">The client was also alerted and can cancel if they're alive. <Link to={`/firm/cases/${created.case.id}`}>Open case →</Link></span>
         </Alert>
       )}
@@ -177,7 +179,7 @@ function ClientsTable({ clients, cases, onChange }: { clients: FirmClientDTO[]; 
           onSubmit={(e) => {
             e.preventDefault()
             run(async () => {
-              const res = await api.post<{ caseCode: string; link: string; case: ReleaseCaseDTO }>('/api/firm/release-cases', {
+              const res = await api.post<{ case: ReleaseCaseDTO }>('/api/firm/release-cases', {
                 vaultId: opening.vaultId,
                 executorName,
                 executorEmail,
@@ -398,6 +400,7 @@ export function FirmCase() {
   const [will, setWill] = useState('')
   const [dcSighted, setDcSighted] = useState(false)
   const [willOk, setWillOk] = useState(false)
+  const [fingerprint, setFingerprint] = useState('')
   const [custody, setCustody] = useState('')
   const [reason, setReason] = useState('')
   const { busy, error, run } = useAction()
@@ -457,7 +460,7 @@ export function FirmCase() {
                 onSubmit={(e) => {
                   e.preventDefault()
                   run(async () => {
-                    await api.post(`/api/firm/release-cases/${c.id}/verify`, { deathCertificateRef: dc, willRef: will, deathCertificateSighted: dcSighted, willUnrevokedConfirmed: willOk })
+                    await api.post(`/api/firm/release-cases/${c.id}/verify`, { deathCertificateRef: dc, willRef: will, deathCertificateSighted: dcSighted, willUnrevokedConfirmed: willOk, executorKeyFingerprint: fingerprint })
                     await load()
                   })
                 }}
@@ -468,6 +471,9 @@ export function FirmCase() {
                 </Field>
                 <Field label="Will reference">
                   <input value={will} onChange={(e) => setWill(e.target.value)} required name="willRef" placeholder="e.g. Will dated 1 March 2024, safe custody #88" />
+                </Field>
+                <Field label="Executor's device fingerprint" help="Ask the executor to read it from their recovery page. It confirms the shares will be sealed to their device.">
+                  <input value={fingerprint} onChange={(e) => setFingerprint(e.target.value)} required name="fingerprint" className="mono" placeholder="XXXX-XXXX-XXXX" autoComplete="off" />
                 </Field>
                 <label className="check">
                   <input type="checkbox" checked={dcSighted} onChange={(e) => setDcSighted(e.target.checked)} name="dcSighted" />I have sighted the original

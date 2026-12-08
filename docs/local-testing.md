@@ -27,7 +27,8 @@ hosts-file changes. Each subdomain is a separate origin, so sessions don't
 leak between tenants. Use separate browser profiles or private windows when
 you want to be the owner, firm staff and executor at the same time.
 
-The black **DEV TOOLS** bar at the bottom of every page links to the
+Dev tools are only enabled by `npm run dev` (`--dev-tools`); `npm start`
+leaves them off. The black **DEV TOOLS** bar at the bottom of every page links to the
 **Mailbox** (http://localhost:5173/dev/mailbox) and has clock buttons
 (**+1 day**, **+14 days**, **reset**).
 
@@ -59,8 +60,11 @@ The black **DEV TOOLS** bar at the bottom of every page links to the
 
 ## 3. LAW_FIRM_WHITE_LABEL walkthrough
 
-Use three browser windows (normal plus private windows or profiles): **Firm**,
-**Client** and **Executor**.
+Use four browser windows (normal plus private windows or profiles): **Firm
+staff** (`staff@harbour.test`), **Firm admin** (`admin@harbour.test`),
+**Client** and **Executor**. Releases need **separation of duties**: the
+person who opens a case can't verify it, and only an admin who didn't open
+the case can request the escrow share.
 
 ### a) Firm onboarding (already done by the demo seed)
 
@@ -78,24 +82,30 @@ Use three browser windows (normal plus private windows or profiles): **Firm**,
 
 - **Client:** sign in as `alice@client.test`, or open Bob's invite link that
   `setup` printed to onboard a new client.
-- Add assets, then open **Estate packet → Create my estate packet**. The page
+- Add assets, then open **Estate packet → Create my estate packet**. The
+  packet shows the firm key fingerprint, which should match the one at the
+  top of the firm portal. The page
   shows **Share A** as text and a QR code. **Print** it, or just copy the
   `DLV1-A-…` text. For Alice, the seed already issued a packet and saved
   Share A to `apps/server/.data/demo-share-A-alice.txt`.
 
 ### c) Standard path: Share A + Share B
 
-1. **Firm:** in the Clients table, click **Open release case** for Alice and
-   enter any executor name and email. A one-time **case code** appears.
+1. **Firm staff:** in the Clients table, click **Open release case** for
+   Alice and enter any executor name and email. The one-time case code goes
+   **only** to the executor's email. Staff never see it.
 2. **Mailbox:** the executor got an email with a `/recover?code=…` link, and
    Alice got a *release request* alert.
-3. **Executor:** open that link (or go to http://harbour.localhost:5173/recover
-   and paste the code). The page waits for verification.
+3. **Executor:** open that link. The page waits for verification and shows a
+   **device fingerprint** (e.g. `7K2Q-9XWM-AB3D`).
 4. **Client** (optional): reload and unlock. A red banner offers *I'm alive:
    cancel this release*. Don't click it on this path.
-5. **Firm:** open the case, then record the Death Certificate and Will
-   references and tick both attestations. Next, enter the custody passphrase
-   and click **Release Share B to executor**.
+5. **Firm admin:** open the case. Enter the Death Certificate and Will
+   references, type the executor's device fingerprint (in real life the
+   executor reads it out in person), and tick both attestations. Then enter
+   the custody passphrase and click **Release Share B to executor**. A wrong
+   fingerprint is rejected, which is what stops someone who intercepted the
+   link.
 6. **Executor:** within a few seconds the page asks for Share A. Paste it and
    click **Open the asset schedule**. The Digital Asset Discovery Schedule
    appears with **Export CSV** and **Print / save PDF**.
@@ -106,7 +116,7 @@ Use three browser windows (normal plus private windows or profiles): **Firm**,
 1. Onboard a second client (Bob) and issue his packet, then open a release
    case and have the executor open the link. Verify the documents and
    release Share B.
-2. **Firm:** on the case page, **Request Share C**. Bob is emailed that a
+2. **Firm admin:** on the case page, **Request Share C**. Bob is emailed that a
    14-day cooling-off has started.
 3. **Dev bar:** click **+14 days**. The sweeper releases Share C sealed to the
    executor's key.

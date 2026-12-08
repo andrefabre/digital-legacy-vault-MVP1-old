@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { detectCustodialSecrets, validateAsset, isValidPublicAddress } from './index.ts'
+import { detectCustodialSecrets, validateAsset, isValidPublicAddress, scheduleToCsv, toScheduleRows } from './index.ts'
+
+describe('schedule CSV export', () => {
+  it('neutralises formula injection, including leading whitespace and fullwidth forms', () => {
+    for (const evil of ['=HYPERLINK("x")', ' =1+1', '\n=cmd', '＝1+1', '%x', '+1', '@SUM(A1)']) {
+      const csv = scheduleToCsv(toScheduleRows([{ id: '1', category: 'online_account', title: evil, fields: { provider: 'x' }, createdAt: '', updatedAt: '' }]))
+      const assetCell = csv.slice(csv.indexOf('\r\n') + 2).split('","')[1]
+      expect(assetCell).toBe(`'${evil.replace(/"/g, '""')}`)
+    }
+  })
+})
 
 const kinds = (text: string) => detectCustodialSecrets(text).map((f) => f.kind)
 

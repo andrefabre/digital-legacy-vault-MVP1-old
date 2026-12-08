@@ -321,6 +321,11 @@ export function EstatePacket() {
                 <li>After my death, my executor brings this page, the Certified Death Certificate and the Will to {config!.name}.</li>
                 <li>The executor enters this code at the firm's recovery page. It is combined with the firm's share in their browser.</li>
               </ol>
+              {packet.firmKeyFingerprint && (
+                <p className="small">
+                  Share B was sealed to {config!.name}'s key <span className="mono" data-testid="packet-firm-fingerprint">{packet.firmKeyFingerprint}</span>. Ask the firm to confirm it matches the fingerprint in their portal.
+                </p>
+              )}
               <p className="small muted">This share alone cannot open the vault. It contains no passwords, keys or seed phrases.</p>
             </div>
           </div>

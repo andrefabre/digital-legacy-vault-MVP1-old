@@ -7,7 +7,8 @@ import { PERSONAL_TENANT, upsertTenant } from './tenants.ts'
 
 const port = Number(process.env.PORT ?? 8787)
 const dataDir = resolve(process.env.DATA_DIR ?? '.data')
-const devTools = process.env.DEV_TOOLS !== '0'
+// Opt-in only: `npm run dev` passes --dev-tools. Never enable in a deployed environment.
+const devTools = process.env.DEV_TOOLS === '1' || process.argv.includes('--dev-tools')
 
 const ctx = await createContext({
   dataDir,
@@ -15,6 +16,7 @@ const ctx = await createContext({
   allowedModes: parseAllowedModes(process.env.ALLOWED_MODES),
   publicOrigin: process.env.PUBLIC_ORIGIN ?? 'http://{domain}:5173',
   rateLimit: process.env.RATE_LIMIT !== '0',
+  allowWeakKdf: process.env.ALLOW_WEAK_KDF === '1',
 })
 await upsertTenant(ctx, PERSONAL_TENANT)
 

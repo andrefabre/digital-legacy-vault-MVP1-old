@@ -26,7 +26,7 @@ export default defineConfig({
       url: `http://127.0.0.1:${API_PORT}/api/health`,
       reuseExistingServer: false,
       timeout: 120_000,
-      env: { DATA_DIR: '.e2e/.data', PORT: String(API_PORT), PUBLIC_ORIGIN: `http://{domain}:${WEB_PORT}`, RATE_LIMIT: '0', DEV_TOOLS: '1' },
+      env: { DATA_DIR: '.e2e/.data', PORT: String(API_PORT), PUBLIC_ORIGIN: `http://{domain}:${WEB_PORT}`, RATE_LIMIT: '0', DEV_TOOLS: '1', ALLOW_WEAK_KDF: '1' },
     },
     {
       command: 'npm run dev -w @vault/web -- --bypass-lock',

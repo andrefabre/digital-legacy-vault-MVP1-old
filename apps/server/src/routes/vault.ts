@@ -162,7 +162,7 @@ vaultRoutes.post('/release-cases/:id/cancel', requireFeature('thresholdRelease')
     const vaultId = await ownVaultId(q, c.get('auth').userId)
     const now = ctx.clock.now()
     const r = await q.query<CaseRow>(
-      'update release_cases set cancelled_at = $1, cancel_reason = $2 where id = $3 and vault_id = $4 and cancelled_at is null and completed_at is null returning *',
+      'update release_cases set cancelled_at = $1, cancel_reason = $2 where id = $3 and vault_id = $4 and cancelled_at is null returning *',
       [now, reason, id, vaultId],
     )
     const rc = r.rows[0] ?? fail(404, 'No open release case with that id')

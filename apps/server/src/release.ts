@@ -11,7 +11,7 @@
  * Status is derived from timestamps, so concurrent paths (B released while
  * C cools off) stay consistent.
  */
-import { openSealed, sealToPublicKey } from '@vault/crypto-sdk'
+import { keyFingerprint, openSealed, sealToPublicKey } from '@vault/crypto-sdk'
 import type { ReleaseCaseDTO, ReleaseCaseStatus } from '@vault/shared'
 import { appendAudit } from './audit.ts'
 import { linkFor, sendMail, type AppContext } from './context.ts'
@@ -39,6 +39,7 @@ export interface CaseRow {
   cancel_reason: string | null
   completed_at: Date | null
   created_at: Date
+  created_by: string | null
   owner_name?: string
   owner_email?: string
   verified_by_email?: string | null
@@ -74,6 +75,7 @@ export function toCaseDTO(r: CaseRow): ReleaseCaseDTO {
     executorEmail: r.executor_email,
     status: deriveStatus(r),
     executorKeyBound: !!r.executor_public_key,
+    executorKeyFingerprint: r.executor_public_key ? keyFingerprint(r.executor_public_key) : null,
     deathCertificateRef: r.death_certificate_ref,
     willRef: r.will_ref,
     verifiedBy: r.verified_by_email ?? null,
@@ -100,7 +102,8 @@ export async function sweepCoolingOff(ctx: AppContext, q: Q, tenantId: string, t
   const due = await q.query<CaseRow>(
     `select * from release_cases
       where share_c_requested_at is not null and share_c_released_at is null
-        and cancelled_at is null and executor_public_key is not null and cooling_off_ends_at <= $1`,
+        and cancelled_at is null and completed_at is null
+        and executor_public_key is not null and cooling_off_ends_at <= $1`,
     [now],
   )
   for (const rc of due.rows) {

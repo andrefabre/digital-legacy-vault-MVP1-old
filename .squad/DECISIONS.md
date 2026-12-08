@@ -55,3 +55,16 @@ The Master Key (MK) is derived with Argon2id from the password plus a per-vault 
 - **Share C** is sealed to the platform escrow public key. After the 14-day cooling-off, the server opens it and reseals it to the executor's key.
 - Residual risk: the firm and the platform colluding (B+C) could reconstruct a VEK. Cooling-off, owner alerts and the hash-chained audit log are the mitigations; this is documented in `docs/threat-model.md`.
 **Alternatives considered:** The firm handing Share B to the executor in person (no chain of custody); per-staff wrapping of the firm private key (better long term; the custody passphrase is a simpler first step).
+
+## 2026-12-08 — Security review fixes: separation of duties and identity binding
+**Decided by:** security-auditor review, accepted by architect
+**Context:** The review found that one firm user could open, verify and release a case to themselves; that an executor "decrypted" event could block the owner's veto; that dev tools could be reached cross-site; and that a server could substitute keys (see docs/threat-model.md).
+**Decision:**
+- The case opener cannot verify, and only a firm admin other than the opener can request Share C.
+- Case codes go only to the executor's email.
+- Verification requires the executor's device-key fingerprint, read out in person.
+- The estate packet prints the firm-key fingerprint.
+- Owners can cancel any uncancelled case.
+- Dev tools are opt-in and guarded by a header plus a local-host check.
+- Argon2id params are bounded to 64–256 MiB with at least 2 passes.
+**Alternatives considered:** a full two-approver workflow and signed firm keys. They are deferred to #10 and #13 because they need more UI and key-management work than this prototype round allows.

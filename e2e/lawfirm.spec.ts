@@ -34,24 +34,31 @@ async function onboardClient(admin: Page, browser: Browser, name: string, email:
   await client.getByTestId('issue-packet').click()
   const shareA = (await client.getByTestId('share-a').textContent())!.trim()
   expect(shareA).toMatch(/^DLV1-A-/)
+  // The packet pins the firm key fingerprint; it must match what the firm portal shows.
+  const printed = (await client.getByTestId('packet-firm-fingerprint').textContent())!.trim()
+  await expect(admin.getByTestId('firm-key-fingerprint')).toContainText(printed)
   return { client, shareA }
 }
 
-/** Opens a release case for a client and returns the one-time case code. */
-async function openReleaseCase(admin: Page, clientName: string, executorEmail: string): Promise<string> {
-  await admin.goto(url(HOST, '/firm'))
-  await admin.getByTestId('client-row').filter({ hasText: clientName }).getByRole('button', { name: 'Open release case' }).click()
-  await admin.fill('input[name=executorName]', 'Eve Executor')
-  await admin.fill('input[name=executorEmail]', executorEmail)
-  await admin.getByRole('button', { name: /Open case/ }).click()
-  return (await admin.getByTestId('case-code').textContent())!.trim()
+/** Staff open a release case. The one-time code only reaches the executor's inbox, so read it from the dev mailbox. */
+async function openReleaseCase(staffPage: Page, clientName: string, executorEmail: string): Promise<string> {
+  await staffPage.goto(url(HOST, '/firm'))
+  await staffPage.getByTestId('client-row').filter({ hasText: clientName }).getByRole('button', { name: 'Open release case' }).click()
+  await staffPage.fill('input[name=executorName]', 'Eve Executor')
+  await staffPage.fill('input[name=executorEmail]', executorEmail)
+  await staffPage.getByRole('button', { name: /Open case/ }).click()
+  await expect(staffPage.getByText(/went only to the executor/)).toBeVisible()
+  const link = await linkFromMail(staffPage.request, executorEmail, '/recover?code=')
+  return decodeURIComponent(new URL(link).searchParams.get('code')!)
 }
 
-async function verifyAndReleaseB(admin: Page, clientName: string) {
+async function verifyAndReleaseB(admin: Page, clientName: string, executor: Page) {
+  const fingerprint = (await executor.getByTestId('device-fingerprint').textContent())!.trim()
   await admin.goto(url(HOST, '/firm'))
   await admin.getByRole('row').filter({ hasText: clientName }).getByRole('link', { name: /View case|Manage/ }).first().click()
   await admin.fill('input[name=dcRef]', 'WA BDM 2026/000123')
   await admin.fill('input[name=willRef]', 'Will dated 1 March 2024')
+  await admin.fill('input[name=fingerprint]', fingerprint)
   await admin.check('input[name=dcSighted]')
   await admin.check('input[name=willOk]')
   await admin.getByRole('button', { name: 'Record verification' }).click()
@@ -62,6 +69,7 @@ async function verifyAndReleaseB(admin: Page, clientName: string) {
 
 test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
   let admin: Page
+  let staff: Page
 
   test('firm admin joins from the onboarding invite and generates firm keys in the browser', async ({ browser, request }) => {
     admin = await newPage(browser)
@@ -75,6 +83,16 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
     await admin.fill('input[name=custodyConfirm]', CUSTODY)
     await admin.getByRole('button', { name: 'Generate firm keys' }).click()
     await expect(admin.getByTestId('firm-key-setup')).toHaveCount(0)
+
+    // Invite a staff member: separation of duties needs a second person to open cases.
+    await admin.fill('input[name=inviteName]', 'Sol Staff')
+    await admin.fill('input[name=inviteEmail]', 'staff@harbour.test')
+    await admin.locator('select[name=inviteRole]').selectOption('firm_staff')
+    await admin.getByRole('button', { name: 'Send invite' }).click()
+    staff = await newPage(browser)
+    await staff.goto((await admin.getByTestId('invite-link').textContent())!)
+    await registerViaForm(staff, { name: 'Sol Staff', password: 'staff password 123' })
+    await expect(staff.getByRole('heading', { name: /firm portal/ })).toBeVisible()
   })
 
   test('clients are invite-only', async ({ page }) => {
@@ -84,7 +102,7 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
 
   test('standard path: executor combines Share A (packet) + Share B (firm) in the browser', async ({ browser, request }) => {
     const { client, shareA } = await onboardClient(admin, browser, 'Alice Client', 'alice@client.test')
-    const code = await openReleaseCase(admin, 'Alice Client', 'eve@exec.test')
+    const code = await openReleaseCase(staff, 'Alice Client', 'eve@exec.test')
 
     // The client is alerted in-app and by email.
     await client.reload()
@@ -101,7 +119,7 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
     await executor.goto(url(HOST, `/recover?code=${encodeURIComponent(code)}`))
     await expect(executor.getByRole('heading', { name: 'Waiting for verification' })).toBeVisible()
 
-    await verifyAndReleaseB(admin, 'Alice Client')
+    await verifyAndReleaseB(admin, 'Alice Client', executor)
 
     await expect(executor.getByTestId('enter-share-a')).toBeVisible({ timeout: 20_000 })
     await executor.fill('textarea[name=shareA]', shareA)
@@ -123,12 +141,12 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
 
   test('failover: lost packet → Share C after the 14-day cooling-off → B+C', async ({ browser }) => {
     await onboardClient(admin, browser, 'Bob Client', 'bob@client.test')
-    const code = await openReleaseCase(admin, 'Bob Client', 'eve2@exec.test')
+    const code = await openReleaseCase(staff, 'Bob Client', 'eve2@exec.test')
     const executor = await newPage(browser)
     await executor.goto(url(HOST, `/recover?code=${encodeURIComponent(code)}`))
     await expect(executor.getByRole('heading', { name: 'Waiting for verification' })).toBeVisible()
 
-    await verifyAndReleaseB(admin, 'Bob Client')
+    await verifyAndReleaseB(admin, 'Bob Client', executor)
     await admin.fill('input[name=shareCReason]', 'Packet destroyed in a flood')
     await admin.getByRole('button', { name: /Request Share C/ }).click()
     await expect(admin.getByText('Cooling-off', { exact: true })).toBeVisible()
@@ -140,7 +158,7 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
     await executor.getByTestId('decrypt-bc').click()
     await expect(executor.getByTestId('schedule')).toContainText('Bob Client domain')
     await expect(executor.getByText(/Share B\+C/)).toBeVisible()
-    await admin.request.post(url('localhost', '/api/dev/clock'), { data: { reset: true } })
+    await admin.request.post(url('localhost', '/api/dev/clock'), { data: { reset: true }, headers: { 'x-dev-tools': '1' } })
   })
 
   test('tenant isolation: another firm domain has its own branding and none of this data', async ({ page }) => {

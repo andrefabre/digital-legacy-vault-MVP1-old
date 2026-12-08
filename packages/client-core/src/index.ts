@@ -19,6 +19,7 @@ import {
   generateRecoveryKey,
   generateSalt,
   generateVaultKey,
+  keyFingerprint,
   openSealed,
   parseRecoveryKey,
   randomId,
@@ -45,7 +46,7 @@ import {
   type VaultStatus,
 } from '@vault/shared'
 
-export { DEFAULT_KDF_PARAMS, TEST_KDF_PARAMS, toB64, fromB64, generateKeyPair } from '@vault/crypto-sdk'
+export { DEFAULT_KDF_PARAMS, TEST_KDF_PARAMS, toB64, fromB64, generateKeyPair, keyFingerprint } from '@vault/crypto-sdk'
 export type { KeyPair, KdfParams } from '@vault/crypto-sdk'
 
 export async function ready() {
@@ -322,6 +323,8 @@ export interface EstatePacket {
   /** Share A: printed into the physical Estate Recovery Packet. Never sent to the server. */
   shareA: string
   issuedAt: string
+  /** Fingerprint of the firm key Share B was sealed to, printed on the packet so a substituted key is detectable. */
+  firmKeyFingerprint: string
 }
 
 export async function issueEstatePacket(api: Api, vault: UnlockedVault, config: PublicTenantConfig): Promise<EstatePacket> {
@@ -334,7 +337,7 @@ export async function issueEstatePacket(api: Api, vault: UnlockedVault, config: 
     sealedShareB: sdk.encryptShareForTenant(config.firmPublicKey, shareB),
     sealedShareC: sdk.encryptShareForTenant(config.platformEscrowPublicKey, shareC),
   })
-  return { shareSetId, shareA, issuedAt: res.issuedAt }
+  return { shareSetId, shareA, issuedAt: res.issuedAt, firmKeyFingerprint: keyFingerprint(config.firmPublicKey) }
 }
 
 /** Issue a packet and keep a copy of Share A inside the encrypted payload so the owner can reprint it. */

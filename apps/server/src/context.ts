@@ -78,6 +78,8 @@ export interface AppOptions {
   /** Public origin template used in emailed links, e.g. http://{domain}:5173 */
   publicOrigin?: string
   rateLimit?: boolean
+  /** Accept weak Argon2id params (tests/e2e only). */
+  allowWeakKdf?: boolean
 }
 
 export interface AppContext {
@@ -88,6 +90,7 @@ export interface AppContext {
   allowedModes: Mode[]
   publicOrigin: string
   rateLimit: boolean
+  allowWeakKdf: boolean
 }
 
 export async function createContext(opts: AppOptions = {}): Promise<AppContext> {
@@ -102,6 +105,7 @@ export async function createContext(opts: AppOptions = {}): Promise<AppContext> 
     allowedModes: opts.allowedModes ?? ['PERSONAL_ONLY', 'LAW_FIRM_WHITE_LABEL'],
     publicOrigin: opts.publicOrigin ?? 'http://{domain}:5173',
     rateLimit: opts.rateLimit ?? true,
+    allowWeakKdf: opts.allowWeakKdf ?? false,
   }
 }
 

@@ -27,6 +27,7 @@ import {
   type UnlockedVault,
 } from '@vault/client-core'
 import type { Asset, AuditVerifyDTO, DevMail, ReleaseCaseDTO, VaultPayload } from '@vault/shared'
+import { keyFingerprint } from '@vault/crypto-sdk'
 import { createApp, type App } from './app.ts'
 import { createContext, type AppContext } from './context.ts'
 import { onboardFirm, PERSONAL_TENANT, upsertTenant } from './tenants.ts'
@@ -49,12 +50,16 @@ const asset = (title: string, fields: Record<string, string>, category: Asset['c
 const withAsset = (p: VaultPayload, a: Asset): VaultPayload => ({ ...p, assets: [...p.assets, a] })
 
 async function mailbox(): Promise<DevMail[]> {
-  const res = await app.request('http://localhost/api/dev/mailbox')
+  const res = await app.request('http://localhost/api/dev/mailbox', { headers: { 'x-dev-tools': '1' } })
   return ((await res.json()) as { mail: DevMail[] }).mail
 }
 
 async function advanceDays(days: number) {
-  return (await app.request('http://localhost/api/dev/clock', { method: 'POST', body: JSON.stringify({ advanceDays: days }) })).json()
+  return (await app.request('http://localhost/api/dev/clock', { method: 'POST', headers: { 'x-dev-tools': '1' }, body: JSON.stringify({ advanceDays: days }) })).json()
+}
+
+async function resetClock() {
+  await app.request('http://localhost/api/dev/clock', { method: 'POST', headers: { 'x-dev-tools': '1' }, body: JSON.stringify({ reset: true }) })
 }
 
 async function expectStatus(p: Promise<unknown>, status: number) {
@@ -63,7 +68,7 @@ async function expectStatus(p: Promise<unknown>, status: number) {
 
 beforeAll(async () => {
   await ready()
-  ctx = await createContext({ devTools: true, rateLimit: false })
+  ctx = await createContext({ devTools: true, rateLimit: false, allowWeakKdf: true })
   app = createApp(ctx)
   await upsertTenant(ctx, PERSONAL_TENANT)
   for (const [slug, name] of [
@@ -222,6 +227,7 @@ describe('PERSONAL_ONLY mode', () => {
 describe('LAW_FIRM_WHITE_LABEL mode', () => {
   const host = 'harbour.localhost'
   let admin: Api
+  let staff: Api
   let tenantId: string
   const CUSTODY = 'firm custody passphrase 2026'
 
@@ -250,8 +256,13 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     return { api, vault, packet }
   }
 
+  /** Staff open the case (separation of duties: an admin verifies). The code only reaches the executor's inbox. */
   async function openCase(vaultId: string, executorEmail: string) {
-    return admin.post<{ case: ReleaseCaseDTO; caseCode: string }>('/api/firm/release-cases', { vaultId, executorName: 'Eve Executor', executorEmail })
+    const res = await staff.post<{ case: ReleaseCaseDTO; caseCode?: string }>('/api/firm/release-cases', { vaultId, executorName: 'Eve Executor', executorEmail })
+    expect(res.caseCode).toBeUndefined()
+    const mail = (await mailbox()).find((m) => m.to === executorEmail && m.subject.includes('estate asset discovery'))!
+    const caseCode = mail.body.match(/Case code: (\S+)/)![1]!
+    return { case: res.case, caseCode }
   }
 
   beforeAll(async () => {
@@ -268,6 +279,38 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
       mode: 'LAW_FIRM_WHITE_LABEL',
     })
     await setupFirmKeys(admin, tenantId, CUSTODY, TEST_KDF_PARAMS)
+    const { code } = await admin.post<{ code: string }>('/api/firm/invites', { email: 'staff@harbour.test', displayName: 'Sol Staff', role: 'firm_staff' })
+    staff = client(host)
+    await register(staff, { email: 'staff@harbour.test', password: 'staff password 123', displayName: 'Sol Staff', deviceLabel: 'x', inviteCode: code, createVault: false, mode: 'LAW_FIRM_WHITE_LABEL' })
+  })
+
+  it('separation of duties: the case opener cannot verify, and staff cannot request the escrow share', async () => {
+    const { vault } = await onboardClient('client.six@example.com', 'Client Six')
+    const { case: rc, caseCode } = await openCase(vault.vaultId, 'eve6@example.com')
+    const kp = generateKeyPair()
+    await claimCase(client(host), caseCode, kp)
+    const verify = { deathCertificateRef: 'x', willRef: 'y', deathCertificateSighted: true, willUnrevokedConfirmed: true, executorKeyFingerprint: keyFingerprint(kp.publicKey) }
+    await expectStatus(staff.post(`/api/firm/release-cases/${rc.id}/verify`, verify), 403)
+    await admin.post(`/api/firm/release-cases/${rc.id}/verify`, verify)
+    await expectStatus(staff.post(`/api/firm/release-cases/${rc.id}/request-share-c`, {}), 403)
+    await admin.post(`/api/firm/release-cases/${rc.id}/cancel`, {})
+  })
+
+  it('an executor claiming "decrypted" cannot remove the owner veto during cooling-off', async () => {
+    const { api: owner, vault } = await onboardClient('client.seven@example.com', 'Client Seven')
+    const { case: rc, caseCode } = await openCase(vault.vaultId, 'eve7@example.com')
+    const executor = client(host)
+    const kp = generateKeyPair()
+    await claimCase(executor, caseCode, kp)
+    await admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'x', willRef: 'y', deathCertificateSighted: true, willUnrevokedConfirmed: true, executorKeyFingerprint: keyFingerprint(kp.publicKey) })
+    await releaseShareB(admin, rc.id, await unlockFirmKeys(admin, tenantId, CUSTODY))
+    await admin.post(`/api/firm/release-cases/${rc.id}/request-share-c`, {})
+    await executor.post('/api/recover/case/events', { event: 'vault_decrypted' })
+    expect((await fetchCase(executor)).status).toBe('cooling_off')
+    await owner.post(`/api/vault/release-cases/${rc.id}/cancel`, { reason: 'alive' })
+    await advanceDays(15)
+    expect((await fetchCase(executor)).shareCForExecutor).toBeNull()
+    await resetClock()
   })
 
   it('serves branded LAW_FIRM_WHITE_LABEL config with the firm public key', async () => {
@@ -318,6 +361,7 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
       willRef: 'Will dated 2024-03-01, safe custody #88',
       deathCertificateSighted: true,
       willUnrevokedConfirmed: true,
+      executorKeyFingerprint: keyFingerprint(kp.publicKey),
     })
     await releaseShareB(admin, rc.id, firmKeys)
 
@@ -354,7 +398,7 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     const executor = client(host)
     const kp = generateKeyPair()
     await claimCase(executor, caseCode, kp)
-    await admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'DC-2', willRef: 'W-2', deathCertificateSighted: true, willUnrevokedConfirmed: true })
+    await admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'DC-2', willRef: 'W-2', deathCertificateSighted: true, willUnrevokedConfirmed: true, executorKeyFingerprint: keyFingerprint(kp.publicKey) })
     await releaseShareB(admin, rc.id, await unlockFirmKeys(admin, tenantId, CUSTODY))
     const req = await admin.post<{ case: ReleaseCaseDTO }>(`/api/firm/release-cases/${rc.id}/request-share-c`, { reason: 'Packet lost in house fire' })
     expect(req.case.status).toBe('cooling_off')
@@ -372,7 +416,7 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     const result = await reconstructAndDecrypt(view, kp)
     expect(result.path).toBe('B+C')
     expect(result.payload.owner.displayName).toBe('Client Two')
-    await app.request('http://localhost/api/dev/clock', { method: 'POST', body: JSON.stringify({ reset: true }) })
+    await resetClock()
   })
 
   it('owner who is alive cancels during cooling-off: no Share C, ciphertext withdrawn', async () => {
@@ -381,7 +425,7 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     const executor = client(host)
     const kp = generateKeyPair()
     await claimCase(executor, caseCode, kp)
-    await admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'forged', willRef: 'forged', deathCertificateSighted: true, willUnrevokedConfirmed: true })
+    await admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'forged', willRef: 'forged', deathCertificateSighted: true, willUnrevokedConfirmed: true, executorKeyFingerprint: keyFingerprint(kp.publicKey) })
     await admin.post(`/api/firm/release-cases/${rc.id}/request-share-c`, {})
 
     const { cases } = await owner.get<{ cases: ReleaseCaseDTO[] }>('/api/vault/release-cases')
@@ -393,7 +437,31 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     expect(view.status).toBe('cancelled')
     expect(view.shareCForExecutor).toBeNull()
     expect(view.vault).toBeNull()
-    await app.request('http://localhost/api/dev/clock', { method: 'POST', body: JSON.stringify({ reset: true }) })
+    await resetClock()
+  })
+
+  it('an attacker who intercepts the case code and claims first is caught by the fingerprint check', async () => {
+    const { vault } = await onboardClient('client.five@example.com', 'Client Five')
+    const { case: rc, caseCode } = await openCase(vault.vaultId, 'eve5@example.com')
+    const attacker = generateKeyPair()
+    await claimCase(client(host), caseCode, attacker) // attacker gets there first
+    const realExecutor = generateKeyPair()
+    await expectStatus(claimCase(client(host), caseCode, realExecutor), 409)
+    // In person, the real executor reads out *their* fingerprint and it doesn't match the bound key.
+    await expectStatus(
+      admin.post(`/api/firm/release-cases/${rc.id}/verify`, {
+        deathCertificateRef: 'DC-5', willRef: 'W-5', deathCertificateSighted: true, willUnrevokedConfirmed: true,
+        executorKeyFingerprint: keyFingerprint(realExecutor.publicKey),
+      }),
+      422,
+    )
+    expect((await admin.get<{ case: ReleaseCaseDTO }>(`/api/firm/release-cases/${rc.id}`)).case.verifiedAt).toBeNull()
+    // Fingerprints are typo-tolerant: case and dashes don't matter.
+    const fp = keyFingerprint(attacker.publicKey).toLowerCase().replace(/-/g, ' ')
+    const ok = await admin.post<{ case: ReleaseCaseDTO }>(`/api/firm/release-cases/${rc.id}/verify`, {
+      deathCertificateRef: 'DC-5', willRef: 'W-5', deathCertificateSighted: true, willUnrevokedConfirmed: true, executorKeyFingerprint: fp,
+    })
+    expect(ok.case.executorKeyFingerprint).toBe(keyFingerprint(attacker.publicKey))
   })
 
   it('a reissued packet invalidates the old Share A', async () => {
@@ -403,7 +471,7 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     const executor = client(host)
     const kp = generateKeyPair()
     await claimCase(executor, caseCode, kp)
-    await admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'x', willRef: 'y', deathCertificateSighted: true, willUnrevokedConfirmed: true })
+    await admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'x', willRef: 'y', deathCertificateSighted: true, willUnrevokedConfirmed: true, executorKeyFingerprint: keyFingerprint(kp.publicKey) })
     await releaseShareB(admin, rc.id, await unlockFirmKeys(admin, tenantId, CUSTODY))
     await expect(reconstructAndDecrypt(await fetchCase(executor), kp, oldPacket.shareA)).rejects.toThrow(/share set/i)
   })
@@ -446,6 +514,12 @@ describe('tenant isolation (Invariant 5)', () => {
       ctx.db.withTenant(summit, (q) => q.query(`insert into outbox (tenant_id, to_email, subject, body) values ($1,'a@b.c','x','y')`, [harbour])),
     ).rejects.toThrow(/row-level security/)
     await expect(ctx.db.withTenant(summit, (q) => q.query('update audit_log set actor = $1', ['x']))).rejects.toThrow(/permission denied/)
+  })
+
+  it('dev tools refuse requests without the dev header (CSRF) or from non-local hosts', async () => {
+    expect((await app.request('http://localhost/api/dev/mailbox')).status).toBe(404)
+    expect((await app.request('http://localhost/api/dev/clock', { method: 'POST', body: '{"advanceDays":365}' })).status).toBe(404)
+    expect((await app.request('http://evil.example/api/dev/mailbox', { headers: { 'x-dev-tools': '1' } })).status).toBe(404)
   })
 
   it('unknown domains get no tenant', async () => {

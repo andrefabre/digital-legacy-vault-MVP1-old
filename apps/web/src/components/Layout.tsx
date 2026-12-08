@@ -62,12 +62,12 @@ export function Layout() {
 
 function DevBar() {
   const [clock, setClock] = useState<{ now: string; offsetDays: number } | null>(null)
-  const load = () => fetch('/api/dev/clock').then((r) => r.json()).then(setClock).catch(() => {})
+  const load = () => fetch('/api/dev/clock', { headers: { 'x-dev-tools': '1' } }).then((r) => r.json()).then(setClock).catch(() => {})
   useEffect(() => {
     load()
   }, [])
   const advance = async (body: object) => {
-    const r = await fetch('/api/dev/clock', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    const r = await fetch('/api/dev/clock', { method: 'POST', headers: { 'content-type': 'application/json', 'x-dev-tools': '1' }, body: JSON.stringify(body) })
     const j = await r.json()
     setClock(j)
     if (j.sharesReleased) alert(`${j.sharesReleased} escrow share(s) released after cooling-off`)
