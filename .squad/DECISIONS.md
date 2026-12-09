@@ -116,3 +116,9 @@ The Master Key (MK) is derived with Argon2id from the password plus a per-vault 
 **Context:** #18. New owners stall at an empty vault. The setup must cost $0, run offline, and never send answers anywhere in plaintext.
 **Decision:** Five yes/no questions (one per category), quick picks, one follow-up per pick; comma-separated answers become one asset each. The interview definition and `draftsFromInterview` live in `@vault/shared` and every draft goes through `validateAsset` (the anti-custody guardrail). The review screen saves everything in a single encrypted write. Drafts carry only the basics; owners add claim instructions afterwards (vault health prompts for them).
 **Alternatives considered:** An LLM assistant (cost, and answers would leave the browser); a long multi-page form (what the full asset form already is).
+
+## 2026-12-10 — Offline access is opt-in per device and stores only what the server holds
+**Decided by:** architect
+**Context:** #19. Owners and executors may need the vault where there is no connection, but a device copy is new data at rest.
+**Decision:** A hand-written service worker caches the app shell and never handles `/api/`. The vault copy is an explicit, opt-in per-device cache of the `GET /api/vault` response (ciphertext and wrapped keys only), tied to the user, refreshed on every fetch and save, and deleted on sign-out or a 401. Unlocking offline uses the password (Argon2id runs locally) or a passkey (PRF is local). A vault opened offline is read-only; client-core refuses to save it.
+**Alternatives considered:** Always caching (a stolen laptop would then allow offline password guessing against the wrapped key even for owners who never wanted offline use); IndexedDB with Workbox (more moving parts for the same result); offline edits with later sync (conflict handling the prototype doesn't need).

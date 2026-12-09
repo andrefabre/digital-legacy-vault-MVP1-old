@@ -17,10 +17,68 @@ import {
   type FirmAccess,
   type KdfParams,
   type UnlockedVault,
+  type VaultCache,
 } from '@vault/client-core'
-import type { PublicTenantConfig, SessionUser, VaultPayload } from '@vault/shared'
+import type { PublicTenantConfig, SessionUser, VaultDTO, VaultPayload } from '@vault/shared'
 
 const TOKEN_KEY = 'dlv.session'
+const CONFIG_KEY = 'dlv.config'
+const OFFLINE_FLAG = 'dlv.offline.enabled'
+const OFFLINE_VAULT = 'dlv.offline.vault'
+const OFFLINE_USER = 'dlv.offline.user'
+
+/**
+ * Offline copy (opt-in per device). It stores exactly what the server returns for GET /api/vault:
+ * ciphertext and wrapped keys. localStorage is per origin, so per tenant; it is also tied to the user
+ * and cleared on sign-out or when the session is revoked.
+ */
+export const offline = {
+  enabled: () => localStorage.getItem(OFFLINE_FLAG) === '1',
+  enable(user: SessionUser) {
+    localStorage.setItem(OFFLINE_FLAG, '1')
+    localStorage.setItem(OFFLINE_USER, JSON.stringify(user))
+    api.vaultCache = vaultCacheFor(user.id)
+  },
+  disable() {
+    localStorage.removeItem(OFFLINE_FLAG)
+    localStorage.removeItem(OFFLINE_VAULT)
+    localStorage.removeItem(OFFLINE_USER)
+    api.vaultCache = undefined
+  },
+  cachedUser(): SessionUser | null {
+    try {
+      return JSON.parse(localStorage.getItem(OFFLINE_USER) ?? 'null')
+    } catch {
+      return null
+    }
+  },
+}
+
+function vaultCacheFor(userId: string): VaultCache {
+  // Re-checked on every use: another tab may have turned offline access off, and during a sign-in
+  // or recovery for a different account this object can still be attached. Only this user's own
+  // vault, while the flag is on, is ever read or written.
+  const owner = () => {
+    const u = offline.enabled() ? offline.cachedUser() : null
+    return u && u.id === userId ? u : null
+  }
+  return {
+    load() {
+      try {
+        const u = owner()
+        const c = JSON.parse(localStorage.getItem(OFFLINE_VAULT) ?? 'null') as { userId: string; vault: VaultDTO } | null
+        return u && c && c.userId === userId && c.vault.vaultId === u.vaultId ? c.vault : null
+      } catch {
+        return null
+      }
+    },
+    save(vault) {
+      const u = owner()
+      if (u && vault.vaultId === u.vaultId) localStorage.setItem(OFFLINE_VAULT, JSON.stringify({ userId, vault }))
+    },
+    clear: () => localStorage.removeItem(OFFLINE_VAULT),
+  }
+}
 
 export const api = new Api((path, init) => fetch(path, init))
 
@@ -64,6 +122,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const clearLocal = useCallback(() => {
     localStorage.removeItem(TOKEN_KEY)
+    offline.disable()
     api.token = null
     setUser(null)
     setVault((v) => {
@@ -82,7 +141,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     ;(async () => {
       try {
         await ready()
-        const cfg = await getConfig(api)
+        let cfg: PublicTenantConfig
+        try {
+          cfg = await getConfig(api)
+          localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg))
+        } catch (e) {
+          const cached = localStorage.getItem(CONFIG_KEY)
+          if (!(e instanceof ApiError && e.code === 'offline') || !cached) throw e
+          cfg = JSON.parse(cached)
+        }
         setConfig(cfg)
         applyTheme(cfg)
         const token = localStorage.getItem(TOKEN_KEY)
@@ -91,8 +158,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           try {
             const me = await api.get<{ user: SessionUser }>('/api/auth/me')
             setUser(me.user)
-          } catch {
-            clearLocal()
+            if (offline.enabled()) offline.enable(me.user)
+          } catch (e) {
+            // Offline: keep the session and, if this device keeps an offline copy, open it read-only.
+            const cachedUser = offline.enabled() ? offline.cachedUser() : null
+            if (e instanceof ApiError && e.code === 'offline' && cachedUser) {
+              api.vaultCache = vaultCacheFor(cachedUser.id)
+              setUser(cachedUser)
+            } else if (!(e instanceof ApiError && e.code === 'offline')) clearLocal()
           }
         }
       } catch (e) {
@@ -102,6 +175,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
     })()
   }, [clearLocal])
+
+  // Back online: re-check the session (a revoked one gets a 401, which clears everything, including
+  // the offline copy), then fetch the latest version so edits work again.
+  useEffect(() => {
+    if (!user) return
+    const onOnline = async () => {
+      try {
+        await api.get('/api/auth/me')
+        if (vault?.offline) setVault(await refreshVault(api, vault))
+      } catch {
+        /* 401 is handled by onUnauthorized; still offline is fine */
+      }
+    }
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [user, vault])
 
   const value = useMemo<SessionState>(
     () => ({
@@ -115,6 +204,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setAuthenticated(token, u) {
         api.token = token
         localStorage.setItem(TOKEN_KEY, token)
+        // A different account on this device must not inherit the previous offline copy.
+        if (offline.enabled() && offline.cachedUser()?.id !== u.id) offline.disable()
+        if (offline.enabled()) offline.enable(u)
         setUser(u)
       },
       setVault,

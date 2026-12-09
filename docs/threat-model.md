@@ -101,6 +101,32 @@ session expiry and pinning changes (commit `f1581f0`).
 
 Confirmed by the review: the PRF output, VEK and password never reach the server (the browser drops PRF results, client-core strips them again, and the server rejects any response that still has them); challenges are single-use, expire after 5 minutes and are tenant-bound; RP ID and origin come from configuration per tenant, not the Host header.
 
+## Offline copy (2026-12-10, #19)
+
+Opting a device into offline access stores, in that origin's localStorage,
+the vault ciphertext, the password-wrapped VEK (`encMkVek` with its salt and
+KDF parameters) and any passkey-wrapped copies (`encPrfVek`). The
+recovery-key copy is not stored. The service worker caches only the app
+shell, never API responses.
+
+- **What a thief gets:** what a server breach gives: an unthrottled offline
+  password oracle, where Argon2id (64 MiB, 3 passes) is the only control.
+  Passkey copies need the authenticator too.
+- **Clearing:** the copy is deleted on sign-out, when turned off, and on
+  session revocation *once the device reconnects* (the next API call gets a
+  401). A device kept offline keeps its copy, and a later password reset
+  doesn't reach it: the old password still opens that snapshot. Treat a
+  lost device that had offline access as holding your vault encrypted under
+  your password at that time.
+- **Signing out while offline** clears the device but can't reach the
+  server; revoke the session from another device.
+- **Stale code:** each build stamps the worker's cache name, so a deploy
+  replaces the shell. An offline device keeps running the last shell it
+  saw until it reconnects. Serve `sw.js` with `Cache-Control: no-cache`.
+
+Hence: opt-in, warned against on shared computers. Owner-initiated VEK
+rotation (#21) is the eventual remedy for a stolen device.
+
 Before any real client data is entered, plan an independent penetration test
 and cryptographic design review. The spec suggests funding this through the
 WA Innovation Booster Grant.

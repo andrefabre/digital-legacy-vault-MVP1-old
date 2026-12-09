@@ -84,3 +84,9 @@ createRoot(document.getElementById('root')!).render(
     </SessionProvider>
   </StrictMode>,
 )
+
+// Offline app shell (#19). Production builds only, or dev with VITE_SW=1 (the e2e run), because a
+// caching worker would serve stale modules while developing.
+if ('serviceWorker' in navigator && (import.meta.env.PROD || import.meta.env.VITE_SW === '1')) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {})
+}

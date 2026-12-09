@@ -33,7 +33,7 @@ export default defineConfig({
       url: `http://127.0.0.1:${WEB_PORT}`,
       reuseExistingServer: false,
       timeout: 120_000,
-      env: { WEB_PORT: String(WEB_PORT), VAULT_API: `http://127.0.0.1:${API_PORT}`, VITE_FAST_KDF: '1' },
+      env: { WEB_PORT: String(WEB_PORT), VAULT_API: `http://127.0.0.1:${API_PORT}`, VITE_FAST_KDF: '1', VITE_SW: '1' },
     },
   ],
 })

@@ -40,7 +40,7 @@ leaves them off. The black **DEV TOOLS** bar at the bottom of every page links t
 1. Open http://localhost:5173 and sign in as `demo@personal.test`, or click
    **Create my vault** to start fresh.
 2. On a new account you'll see the **recovery kit**. Copy the key; you'll
-   need it in step 7.
+   need it in step 8.
    On an empty vault, **Start guided setup** asks five yes/no questions
    (money, crypto, domains and business, online accounts, physical items),
    turns the answers into structured assets and saves them in one encrypted
@@ -66,16 +66,23 @@ leaves them off. The black **DEV TOOLS** bar at the bottom of every page links t
    keys and browsers), so the password is still needed to decrypt. In
    DevTools you can also add a virtual authenticator (⋮ → More tools →
    WebAuthn, tick *Supports PRF*).
-7. **Forgot password:** sign out → **Sign in → Use your offline recovery key**,
+7. **Offline:** the service worker is off in normal dev (it would serve
+   stale code), so start with it on: `VITE_SW=1 npm run dev` (PowerShell:
+   `$env:VITE_SW='1'; npm run dev`). In **Devices & recovery**, tick **Keep
+   an encrypted copy on this device**, reload once, then tick DevTools →
+   Network → *Offline* and reload again. Unlock with your password or
+   passkey: the vault opens read-only with an *offline* banner. Untick
+   *Offline* and it refreshes. Signing out deletes the copy.
+8. **Forgot password:** sign out → **Sign in → Use your offline recovery key**,
    then enter the email, recovery key and a new password.
-8. **Vault health** on the dashboard lists real gaps (assets without claim
+9. **Vault health** on the dashboard lists real gaps (assets without claim
    instructions, wallets without a location, no passkey). Choose how often to
    be reminded to review, or click **Everything's up to date**. To see the
    reminder email, click **+14 days** on the dev bar a dozen times (or use the
    API) to pass the due date; it appears in the mailbox.
-9. **Preview asset schedule** also shows *What your executor will see*: the
+10. **Preview asset schedule** also shows *What your executor will see*: the
    practical next steps generated for each asset.
-10. Confirm law-firm features don't exist: http://localhost:5173/recover and
+11. Confirm law-firm features don't exist: http://localhost:5173/recover and
    `/firm` show *Not found*, and `POST /api/recover/claim` returns 404.
 
 ## 3. LAW_FIRM_WHITE_LABEL walkthrough

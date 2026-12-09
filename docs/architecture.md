@@ -80,6 +80,10 @@ firm SK ──sealed to each authorised staff pk──▶ firm_key_grants     (s
   WebAuthn response before it is sent, and the server rejects a response that
   still carries it. Authenticators without PRF get a sign-in-only passkey;
   the password still unlocks.
+- **Offline (opt-in per device).** A service worker caches the app shell;
+  the last-synced `GET /api/vault` response (ciphertext and wrapped keys) is
+  kept in localStorage for that user. With no network, unlock falls back to
+  it and the vault opens read-only. Sign-out clears it.
 - **AAD binding.** Every envelope's AAD names the vault id and its purpose
   (`blob`, `vek-mk`, `vek-rk`) or the firm user (`staff-sk`), so ciphertext
   can't be swapped between vaults, users or slots.

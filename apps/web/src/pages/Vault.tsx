@@ -10,7 +10,7 @@ import { Passkeys } from '../components/Passkeys'
 import { ExecutorChecklist } from '../components/ExecutorChecklist'
 import { Schedule } from '../components/Schedule'
 import { Alert, CaseBadge, VaultBadge, fmtDate, useAction } from '../components/ui'
-import { api, useSession } from '../lib/session'
+import { api, offline, useSession } from '../lib/session'
 
 // ---------------------------------------------------------------------------
 // Vault dashboard
@@ -251,7 +251,8 @@ function ReleaseAlerts() {
 // ---------------------------------------------------------------------------
 
 export function Security() {
-  const { vault, user } = useSession()
+  const { vault, user, reloadVault } = useSession()
+  const [keepOffline, setKeepOffline] = useState(offline.enabled())
   const [sessions, setSessions] = useState<DeviceSessionDTO[]>([])
   const [newKey, setNewKey] = useState<string | null>(null)
   const { busy, error, run } = useAction()
@@ -299,6 +300,35 @@ export function Security() {
         </table>
       </div>
       <Passkeys />
+      <div className="card">
+        <h2>Offline access on this device</h2>
+        <p className="muted small">
+          Keep the encrypted copy of your vault on this device so you can unlock and read it without a connection (for example, at a lawyer's office with no Wi-Fi).
+          Only ciphertext and your wrapped keys are stored, the same as the server holds, and they're removed when you sign out. Don't turn this on for a shared
+          computer.
+        </p>
+        <label className="check">
+          <input
+            type="checkbox"
+            data-testid="offline-toggle"
+            checked={keepOffline}
+            onChange={(e) => {
+              const on = e.target.checked
+              setKeepOffline(on)
+              if (!on) return offline.disable()
+              offline.enable(user!)
+              // Writes the current copy to the device.
+              run(reloadVault).then(() => {
+                if (!localStorage.getItem('dlv.offline.vault')) {
+                  offline.disable()
+                  setKeepOffline(false)
+                }
+              })
+            }}
+          />{' '}
+          Keep an encrypted copy on this device for offline access
+        </label>
+      </div>
       <div className="card">
         <h2>Offline recovery key</h2>
         <p className="muted small">If you've lost your recovery kit, generate a new one. The old key stops working immediately.</p>

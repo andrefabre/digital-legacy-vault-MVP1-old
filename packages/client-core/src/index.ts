@@ -81,8 +81,20 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Device-local copy of the last-synced vault for offline use. It holds exactly what GET /api/vault
+ * returns: ciphertext and wrapped keys, never plaintext or the VEK.
+ */
+export interface VaultCache {
+  load(): VaultDTO | null
+  save(v: VaultDTO): void
+  clear(): void
+}
+
 export class Api {
   token: string | null = null
+  /** Opt-in offline copy of the vault (see VaultCache). */
+  vaultCache?: VaultCache
   caseCode: string | null = null
   onUnauthorized?: () => void
   /** Every request body this client sends, for zero-plaintext-egress tests. */
@@ -101,7 +113,12 @@ export class Api {
     }
     if (this.token) headers.authorization = `Bearer ${this.token}`
     if (this.caseCode) headers['x-case-code'] = this.caseCode
-    const res = await this.fetchFn(path, { method, headers, body: bodyText })
+    let res: Response
+    try {
+      res = await this.fetchFn(path, { method, headers, body: bodyText })
+    } catch {
+      throw new ApiError(0, "You're offline. Reconnect to save changes.", 'offline')
+    }
     const text = await res.text()
     let json: any = null
     try {
@@ -138,6 +155,21 @@ export interface UnlockedVault {
   review: VaultDTO['review']
   /** Passkeys that can unlock this vault on this or other devices (wrapped VEK per credential). */
   passkeys: VaultDTO['passkeys']
+  /** Opened from the device's offline copy: read-only until the connection is back. */
+  offline?: boolean
+}
+
+/** Fetch the vault; with no network, fall back to the device's offline copy if there is one. */
+async function fetchVault(api: Api): Promise<{ v: VaultDTO; offline: boolean }> {
+  try {
+    const v = await api.get<VaultDTO>('/api/vault')
+    api.vaultCache?.save(v)
+    return { v, offline: false }
+  } catch (e) {
+    const cached = e instanceof ApiError && e.code === 'offline' ? api.vaultCache?.load() : null
+    if (cached) return { v: cached, offline: true }
+    throw e
+  }
 }
 
 export interface RegisterInput {
@@ -247,7 +279,7 @@ export async function login(api: Api, email: string, password: string, deviceLab
 
 /** Fetch the encrypted vault and decrypt it locally with the password-derived MK. */
 export async function unlockVault(api: Api, password: string): Promise<UnlockedVault> {
-  const v = await api.get<VaultDTO>('/api/vault')
+  const { v, offline } = await fetchVault(api)
   const mk = await deriveMasterKey(password, fromB64(v.keys.kdfSalt), v.keys.kdfParams)
   let vek: Uint8Array
   try {
@@ -257,20 +289,20 @@ export async function unlockVault(api: Api, password: string): Promise<UnlockedV
   } finally {
     mk.fill(0)
   }
-  return openVaultWithVek(v, vek)
+  return openVaultWithVek(v, vek, offline)
 }
 
 /** Decrypt a fetched vault with a VEK obtained any way (password, passkey, recovery key). */
-export function openVaultWithVek(v: VaultDTO, vek: Uint8Array): UnlockedVault {
+export function openVaultWithVek(v: VaultDTO, vek: Uint8Array, offline = false): UnlockedVault {
   const payload = decryptPayload<VaultPayload>(vek, v.blob.envelope, aad.blob(v.vaultId))
-  return { vaultId: v.vaultId, mode: v.mode, vek, payload, version: v.blob.version, status: v.status, packet: v.packet, review: v.review, passkeys: v.passkeys }
+  return { vaultId: v.vaultId, mode: v.mode, vek, payload, version: v.blob.version, status: v.status, packet: v.packet, review: v.review, passkeys: v.passkeys, offline }
 }
 
 /** Re-fetch metadata and ciphertext (e.g. after another device saved) and decrypt with the in-memory VEK. */
 export async function refreshVault(api: Api, current: UnlockedVault): Promise<UnlockedVault> {
-  const v = await api.get<VaultDTO>('/api/vault')
+  const { v, offline } = await fetchVault(api)
   const payload = decryptPayload<VaultPayload>(current.vek, v.blob.envelope, aad.blob(v.vaultId))
-  return { ...current, payload, version: v.blob.version, status: v.status, packet: v.packet, review: v.review, passkeys: v.passkeys }
+  return { ...current, payload, version: v.blob.version, status: v.status, packet: v.packet, review: v.review, passkeys: v.passkeys, offline }
 }
 
 // ---------------------------------------------------------------------------
@@ -304,13 +336,13 @@ export function unwrapVekWithPasskey(vaultId: string, credentialId: string, encP
 
 /** Unlock with a passkey (already signed in): the server is only asked for ciphertext. */
 export async function unlockVaultWithPasskey(api: Api, getPrf: (credentialIds: string[]) => Promise<{ credentialId: string; prfOutput: Uint8Array }>): Promise<UnlockedVault> {
-  const v = await api.get<VaultDTO>('/api/vault')
+  const { v, offline } = await fetchVault(api)
   if (!v.passkeys.length) throw new ApiError(409, 'No passkey can unlock this vault yet. Use your password.')
   const { credentialId, prfOutput } = await getPrf(v.passkeys.map((p) => p.credentialId))
   try {
     const pk = v.passkeys.find((p) => p.credentialId === credentialId)
     if (!pk) throw new ApiError(401, "That passkey isn't set up to unlock this vault.")
-    return openVaultWithVek(v, unwrapVekWithPasskey(v.vaultId, credentialId, pk.encPrfVek, prfOutput))
+    return openVaultWithVek(v, unwrapVekWithPasskey(v.vaultId, credentialId, pk.encPrfVek, prfOutput), offline)
   } finally {
     prfOutput.fill(0)
   }
@@ -407,8 +439,12 @@ export async function markReviewed(api: Api, vault: UnlockedVault, intervalMonth
 }
 
 export async function saveVault(api: Api, vault: UnlockedVault, payload: VaultPayload): Promise<UnlockedVault> {
+  if (vault.offline) throw new ApiError(0, "You're offline. Reconnect to save changes.", 'offline')
   const envelope = encryptPayload(vault.vek, payload, aad.blob(vault.vaultId))
   const { version } = await api.put<{ version: number }>('/api/vault/blob', { expectedVersion: vault.version, envelope })
+  // Keep the offline copy current (still only ciphertext).
+  const cached = api.vaultCache?.load()
+  if (cached && cached.vaultId === vault.vaultId) api.vaultCache!.save({ ...cached, blob: { version, envelope, updatedAt: new Date().toISOString() } })
   return { ...vault, payload, version }
 }
 

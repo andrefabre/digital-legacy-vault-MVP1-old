@@ -332,6 +332,40 @@ describe('PERSONAL_ONLY mode', () => {
     expect((await unlockVault(again, 'brand new password 2')).payload.assets).toHaveLength(1)
   })
 
+  it('offline: a cached copy (ciphertext and wrapped keys only) unlocks read-only without the server', async () => {
+    let offline = false
+    let stored: string | null = null
+    const api = new Api((path, init) => (offline ? Promise.reject(new TypeError('Failed to fetch')) : app.request(`http://${host}${path}`, init)))
+    api.vaultCache = { load: () => (stored ? JSON.parse(stored) : null), save: (v) => (stored = JSON.stringify(v)), clear: () => (stored = null) }
+    await login(api, 'ada@example.com', 'correct horse battery staple', 'Offline laptop')
+    const online = await unlockVault(api, 'correct horse battery staple')
+    expect(online.offline).toBe(false)
+    // The cache holds nothing a server couldn't already see.
+    expect(stored).not.toContain(MARKER)
+    expect(stored).not.toContain(Buffer.from(online.vek).toString('base64'))
+
+    offline = true
+    const v = await unlockVault(api, 'correct horse battery staple')
+    expect(v.offline).toBe(true)
+    expect(v.payload.assets.map((a) => a.title)).toContain(MARKER)
+    await expect(saveVault(api, v, v.payload)).rejects.toSatisfy((e: unknown) => e instanceof ApiError && e.code === 'offline')
+    await expectStatus(unlockVault(api, 'wrong password!!'), 401)
+    expect((await refreshVault(api, v)).offline).toBe(true)
+
+    // Back online: saving works and refreshes the cached copy to the new version.
+    offline = false
+    const back = await refreshVault(api, v)
+    expect(back.offline).toBe(false)
+    const saved = await saveVault(api, back, back.payload)
+    expect(JSON.parse(stored!).blob.version).toBe(saved.version)
+
+    // No cache and no network: a clear "offline" error, not a crash.
+    api.vaultCache.clear()
+    offline = true
+    await expect(unlockVault(api, 'correct horse battery staple')).rejects.toSatisfy((e: unknown) => e instanceof ApiError && e.code === 'offline')
+    vault1 = await refreshVault(device1, vault1)
+  })
+
   it('rotating the recovery key retires the old one', async () => {
     const api = client(host)
     const r = await register(api, {

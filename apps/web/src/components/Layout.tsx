@@ -54,6 +54,11 @@ export function Layout() {
         </div>
       </header>
       <main>
+        {vault?.offline && (
+          <div className="alert warn" role="status" data-testid="offline-banner" style={{ marginBottom: '1rem' }}>
+            You're offline. This is the copy saved on this device, decrypted locally, and it's read-only until you reconnect.
+          </div>
+        )}
         <Outlet />
       </main>
       {config?.devTools && <DevBar />}

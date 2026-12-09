@@ -144,6 +144,40 @@ test.describe.serial('PERSONAL_ONLY mode', () => {
     await expect(page.getByTestId('passkey-row')).toHaveCount(0)
   })
 
+  test('offline: an opted-in device unlocks and reads its encrypted copy without a connection', async ({ page, context }) => {
+    await login(page, HOST, EMAIL, PASSWORD)
+    await expect(page.getByTestId('asset-card')).toHaveCount(2)
+    await page.getByRole('link', { name: 'Devices & recovery' }).click()
+    await page.getByTestId('offline-toggle').check()
+    await expect(page.getByTestId('offline-toggle')).toBeChecked()
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('dlv.offline.vault'))).not.toBeNull()
+    const cached = await page.evaluate(() => localStorage.getItem('dlv.offline.vault') ?? '')
+    expect(cached).toContain('"ct"')
+    expect(cached).not.toContain(CANARY) // ciphertext only
+
+    // Let the service worker take control and cache the app shell.
+    await page.evaluate(() => navigator.serviceWorker.ready.then(() => true))
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Unlock your vault' })).toBeVisible()
+    await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true)
+
+    await context.setOffline(true)
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Unlock your vault' })).toBeVisible()
+    await page.fill('input[name=password]', PASSWORD)
+    await page.getByRole('button', { name: 'Unlock', exact: true }).click()
+    await expect(page.getByTestId('offline-banner')).toBeVisible()
+    await expect(page.getByTestId('asset-card')).toHaveCount(2)
+
+    // Back online: the latest version is fetched and the banner goes.
+    await context.setOffline(false)
+    await expect(page.getByTestId('offline-banner')).toHaveCount(0)
+
+    // Signing out removes the offline copy.
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await expect.poll(() => page.evaluate(() => [localStorage.getItem('dlv.offline.vault'), localStorage.getItem('dlv.offline.user')])).toEqual([null, null])
+  })
+
   test('law-firm features do not exist in personal mode', async ({ page }) => {
     await page.goto(url(HOST, '/recover'))
     await expect(page.getByRole('heading', { name: 'Not found' })).toBeVisible()
