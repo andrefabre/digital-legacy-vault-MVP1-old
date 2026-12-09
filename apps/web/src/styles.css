@@ -147,3 +147,11 @@ th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; colo
 .health-list li.ok > span { color: var(--ok); font-weight: 700; }
 .health-list li.todo > span { color: var(--warn); font-weight: 700; }
 .review-row { display: flex; flex-wrap: wrap; gap: 0.75rem; justify-content: space-between; align-items: center; border-top: 1px solid var(--border, #e5e7eb); padding-top: 0.75rem; margin-top: 0.5rem; }
+
+/* Guided setup */
+.progress-bar { height: 6px; background: var(--border, #e5e7eb); border-radius: 999px; overflow: hidden; }
+.progress-bar > div { height: 100%; background: var(--primary, #0f766e); transition: width 0.2s; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.chip { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.4rem 0.8rem; border: 1px solid var(--border, #d1d5db); border-radius: 999px; cursor: pointer; user-select: none; }
+.chip input { margin: 0; }
+.chip.on { border-color: var(--primary, #0f766e); background: color-mix(in srgb, var(--primary, #0f766e) 10%, transparent); }

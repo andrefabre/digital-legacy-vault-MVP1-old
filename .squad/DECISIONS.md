@@ -110,3 +110,9 @@ The Master Key (MK) is derived with Argon2id from the password plus a per-vault 
 **Context:** #15. Typing a long password on every device is the main friction for owners, but the server must never hold anything that opens the VEK.
 **Decision:** Owners can register discoverable passkeys (user verification required, RP ID = tenant domain). The server verifies sign-in with `@simplewebauthn/server`. With the PRF extension, the browser derives a wrap key from the PRF output (salt bound to the tenant) and stores a per-passkey copy of the VEK, AAD-bound to vault and credential. The PRF output is stripped before anything is sent, and the server rejects responses that still contain it. Without PRF, a passkey is sign-in only. Passkeys are owner-only for now. Firm staff keep password unlock for the firm key, because a PRF-wrapped firm key would add another path to every vault.
 **Alternatives considered:** Passkey as sign-in only (half the friction remains); storing a password-derived key in the browser (persists key material at rest); WebAuthn largeBlob (worse browser support than PRF).
+
+## 2026-12-10 — Guided setup is a fixed interview, not a chatbot
+**Decided by:** architect
+**Context:** #18. New owners stall at an empty vault. The setup must cost $0, run offline, and never send answers anywhere in plaintext.
+**Decision:** Five yes/no questions (one per category), quick picks, one follow-up per pick; comma-separated answers become one asset each. The interview definition and `draftsFromInterview` live in `@vault/shared` and every draft goes through `validateAsset` (the anti-custody guardrail). The review screen saves everything in a single encrypted write. Drafts carry only the basics; owners add claim instructions afterwards (vault health prompts for them).
+**Alternatives considered:** An LLM assistant (cost, and answers would leave the browser); a long multi-page form (what the full asset form already is).

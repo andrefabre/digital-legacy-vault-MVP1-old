@@ -41,6 +41,11 @@ leaves them off. The black **DEV TOOLS** bar at the bottom of every page links t
    **Create my vault** to start fresh.
 2. On a new account you'll see the **recovery kit**. Copy the key; you'll
    need it in step 7.
+   On an empty vault, **Start guided setup** asks five yes/no questions
+   (money, crypto, domains and business, online accounts, physical items),
+   turns the answers into structured assets and saves them in one encrypted
+   write. It's also on the dashboard as **Guided setup**. Try typing
+   `combination 4821` as a location: it's refused.
 3. **Add asset → Cryptocurrency & Web3.** Try pasting a seed phrase into
    *Other notes* (for example
    `abandon ability able about above absent absorb abstract absurd abuse access accident`)

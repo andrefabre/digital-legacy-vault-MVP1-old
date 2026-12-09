@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import QRCode from 'qrcode'
 import { FirmKeyChangedError, checkFirmKey, getConfig, issueAndStorePacket, pinFirmKey, rotateRecoveryKey } from '@vault/client-core'
 import { CATEGORIES, auditLabel, getCategory, type Asset, type AuditEntryDTO, type DeviceSessionDTO, type ReleaseCaseDTO } from '@vault/shared'
@@ -19,7 +19,8 @@ import { api, useSession } from '../lib/session'
 export function VaultHome() {
   const { vault, config, persist } = useSession()
   const [editing, setEditing] = useState<Asset | 'new' | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const location = useLocation()
+  const [notice, setNotice] = useState<string | null>((location.state as { notice?: string } | null)?.notice ?? null)
   const [showSchedule, setShowSchedule] = useState(false)
   const firm = config!.features.thresholdRelease
   const payload = vault!.payload
@@ -53,6 +54,9 @@ export function VaultHome() {
           <button className="btn secondary" onClick={() => setShowSchedule((s) => !s)}>
             {showSchedule ? 'Hide' : 'Preview'} asset schedule
           </button>
+          <Link className="btn secondary" to="/vault/setup">
+            Guided setup
+          </Link>
           <button className="btn" onClick={() => setEditing('new')} data-testid="add-asset">
             + Add asset
           </button>
@@ -94,6 +98,10 @@ export function VaultHome() {
         <div className="card">
           <h2>Start your map</h2>
           <p className="muted">Add bank and super accounts, exchange accounts and public wallet addresses, domains and businesses, online accounts, and where physical items are kept.</p>
+          <p className="muted">Not sure where to begin? Answer five quick questions and we'll set up the basics for you.</p>
+          <Link className="btn" to="/vault/setup">
+            Start guided setup
+          </Link>
         </div>
       )}
 
