@@ -57,6 +57,7 @@ password ──Argon2id(salt, ops=3, mem=64MiB)──▶ MK ──wraps──▶
 offline RK (32B + checksum, base32) ─KDF─▶ RK_wrap ──wraps──▶ Enc_RK(VEK)  (server)
                                     └─KDF─▶ RK_auth ──SHA-256──▶ verifier   (server)
 VEK ──XChaCha20-Poly1305(AAD = vault id + purpose)──▶ vault blob  (server)
+passkey PRF(salt = SHA-256(tenant id)) ─KDF─▶ passkey wrap key ──wraps──▶ Enc_PRF(VEK)  (server, per passkey)
 
 LAW_FIRM_WHITE_LABEL only:
 VEK ──Shamir 2-of-3 GF(2^8)──▶ Share A  → printed packet (never uploaded)
@@ -70,6 +71,15 @@ firm SK ──sealed to each authorised staff pk──▶ firm_key_grants     (s
   to the server without revealing it. Argon2id with a per-vault salt derives
   the MK that unwraps the VEK. Reloading the page keeps the device session
   but locks the vault: the VEK is held only in React state.
+- **Passkeys (owners).** Sign-in uses a discoverable WebAuthn credential
+  with user verification required, checked by the server
+  (`@simplewebauthn/server`; RP ID = the tenant's domain, so a passkey can't
+  be used on another firm's site). Unlocking stays local: the authenticator's
+  PRF extension output derives a key that unwraps that passkey's copy of the
+  VEK (AAD = vault id + credential id). The PRF output is stripped from every
+  WebAuthn response before it is sent, and the server rejects a response that
+  still carries it. Authenticators without PRF get a sign-in-only passkey;
+  the password still unlocks.
 - **AAD binding.** Every envelope's AAD names the vault id and its purpose
   (`blob`, `vek-mk`, `vek-rk`) or the firm user (`staff-sk`), so ciphertext
   can't be swapped between vaults, users or slots.

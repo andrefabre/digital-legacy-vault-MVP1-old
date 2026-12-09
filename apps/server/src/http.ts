@@ -130,7 +130,7 @@ export const rateLimit =
   (name: string, max: number, windowMs = 60_000): MiddlewareHandler<Env> =>
   async (c, next) => {
     if (!c.get('ctx').rateLimit) return next()
-    const ip = (process.env.TRUST_PROXY === '1' && c.req.header('x-forwarded-for')?.split(',')[0]?.trim()) || 'direct'
+    const ip = (process.env.TRUST_PROXY === '1' && c.req.header('x-forwarded-for')?.split(',').at(-1)?.trim()) || 'direct'
     const key = `${name}:${hostOf(c)}:${ip}`
     if (!checkLimit(key, max, windowMs)) return c.json({ error: 'Too many attempts. Wait a minute and try again.', code: 'rate_limited' }, 429)
     await next()

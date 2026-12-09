@@ -40,7 +40,7 @@ leaves them off. The black **DEV TOOLS** bar at the bottom of every page links t
 1. Open http://localhost:5173 and sign in as `demo@personal.test`, or click
    **Create my vault** to start fresh.
 2. On a new account you'll see the **recovery kit**. Copy the key; you'll
-   need it in step 6.
+   need it in step 7.
 3. **Add asset → Cryptocurrency & Web3.** Try pasting a seed phrase into
    *Other notes* (for example
    `abandon ability able about above absent absorb abstract absurd abuse access accident`)
@@ -53,16 +53,24 @@ leaves them off. The black **DEV TOOLS** bar at the bottom of every page links t
    device. Back in the first window, go to **Devices & recovery** and
    **Revoke** it. The private window drops back to signed-out on its next
    request. Reloading any tab locks the vault until you re-enter the password.
-6. **Forgot password:** sign out → **Sign in → Use your offline recovery key**,
+6. **Passkeys:** in **Devices & recovery → Add a passkey**, use Windows
+   Hello, Touch ID or a phone. Reload the tab and choose **Unlock with
+   passkey**, or sign out and use **Sign in with a passkey**: one tap signs in
+   and decrypts. Passkeys work on `localhost` without HTTPS. If the table says
+   *Sign-in only*, the authenticator has no PRF support (some older security
+   keys and browsers), so the password is still needed to decrypt. In
+   DevTools you can also add a virtual authenticator (⋮ → More tools →
+   WebAuthn, tick *Supports PRF*).
+7. **Forgot password:** sign out → **Sign in → Use your offline recovery key**,
    then enter the email, recovery key and a new password.
-7. **Vault health** on the dashboard lists real gaps (assets without claim
+8. **Vault health** on the dashboard lists real gaps (assets without claim
    instructions, wallets without a location, no passkey). Choose how often to
    be reminded to review, or click **Everything's up to date**. To see the
    reminder email, click **+14 days** on the dev bar a dozen times (or use the
    API) to pass the due date; it appears in the mailbox.
-8. **Preview asset schedule** also shows *What your executor will see*: the
+9. **Preview asset schedule** also shows *What your executor will see*: the
    practical next steps generated for each asset.
-9. Confirm law-firm features don't exist: http://localhost:5173/recover and
+10. Confirm law-firm features don't exist: http://localhost:5173/recover and
    `/firm` show *Not found*, and `POST /api/recover/claim` returns 404.
 
 ## 3. LAW_FIRM_WHITE_LABEL walkthrough
@@ -176,5 +184,6 @@ E2E runs on ports 8788/5174 with its own throwaway database
 | "Could not reach the vault API" | Start `npm run dev` (the API must be up on :8787) |
 | "No vault is configured for X" | Run `npm run setup`, or use one of the hosts above |
 | Seed or tenant script errors about the database | Stop `npm run dev` first (single-process PGlite) |
+| "Unlock with passkey" says it can't unlock | That passkey is sign-in only (no PRF). Use your password, or add a passkey from a device that supports PRF |
 | Vault asks for the password after a reload | That's by design: the VEK is only held in memory |
 | Executor sees "already opened on another device" | The case is bound to the first browser that opened it. Open a new case from the firm portal |

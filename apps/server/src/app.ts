@@ -9,6 +9,7 @@ import { resolveTenant, type Env } from './http.ts'
 import { authRoutes, sessionRoutes } from './routes/auth.ts'
 import { devRoutes } from './routes/dev.ts'
 import { firmRoutes } from './routes/firm.ts'
+import { passkeyAuthRoutes, passkeyRoutes } from './routes/passkeys.ts'
 import { recoverRoutes } from './routes/recover.ts'
 import { vaultRoutes } from './routes/vault.ts'
 
@@ -53,7 +54,9 @@ export function createApp(ctx: AppContext) {
     return c.json(cfg)
   })
 
+  api.route('/auth/passkey', passkeyAuthRoutes)
   api.route('/auth', authRoutes)
+  api.route('/passkeys', passkeyRoutes)
   api.route('/sessions', sessionRoutes)
   api.route('/vault', vaultRoutes)
   api.route('/firm', firmRoutes)

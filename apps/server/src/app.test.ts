@@ -31,6 +31,14 @@ import {
   checkFirmKey,
   issueAndStorePacket,
   FirmKeyChangedError,
+  finishPasskeyRegistration,
+  confirmPassword,
+  finishPasskeySignIn,
+  listPasskeys,
+  passkeyPrfSalt,
+  passkeyRegistrationOptions,
+  passkeySignInOptions,
+  removePasskey,
   type KeyPair,
   type UnlockedVault,
 } from '@vault/client-core'
@@ -39,6 +47,7 @@ import { generateRecoveryKey, keyFingerprint } from '@vault/crypto-sdk'
 import { createApp, type App } from './app.ts'
 import { createContext, type AppContext } from './context.ts'
 import { onboardFirm, PERSONAL_TENANT, upsertTenant } from './tenants.ts'
+import { SoftAuthenticator } from './soft-authenticator.test-helper.ts'
 
 let ctx: AppContext
 let app: App
@@ -192,6 +201,82 @@ describe('PERSONAL_ONLY mode', () => {
     }
   })
 
+  it('a passkey signs in and unlocks the vault, and its PRF output never reaches the server', async () => {
+    const authn = new SoftAuthenticator('http://localhost:5173')
+    const me = await device1.get<{ user: { tenantId: string } }>('/api/auth/me')
+    const salt = passkeyPrfSalt(me.user.tenantId)
+
+    // A session token alone can't add a passkey: it needs a password sign-in from the last 10 minutes.
+    try {
+      ctx.sessionClock.advance(11 * 60_000)
+      await expect(passkeyRegistrationOptions(device1)).rejects.toSatisfy((e: unknown) => e instanceof ApiError && e.status === 403 && e.code === 'reauth_required')
+      await expectStatus(confirmPassword(device1, 'ada@example.com', 'wrong password!!', 'Laptop'), 401)
+      await confirmPassword(device1, 'ada@example.com', 'correct horse battery staple', 'Laptop')
+      await expect(passkeyRegistrationOptions(device1)).resolves.toBeTruthy()
+    } finally {
+      ctx.sessionClock.reset()
+    }
+
+    // Register: the VEK is wrapped locally under a key derived from the PRF output.
+    device1.recordBodies = true
+    device1.sent.length = 0
+    const { options } = await passkeyRegistrationOptions(device1)
+    expect(options.authenticatorSelection.userVerification).toBe('required')
+    const created = authn.create(options, salt)
+    // Sending the PRF output is refused outright, even by a buggy client.
+    await expectStatus(device1.post('/api/passkeys/register/verify', { response: created.response, label: 'x' }), 422)
+    const again = authn.create((await passkeyRegistrationOptions(device1)).options, salt)
+    const prfCopy = new Uint8Array(again.prfOutput)
+    // Labels are free text, so the anti-custody guardrail checks them too.
+    await expectStatus(finishPasskeyRegistration(device1, vault1, again.response, 'password: hunter22', null), 422)
+    const again2 = authn.create((await passkeyRegistrationOptions(device1)).options, salt)
+    const prf2 = new Uint8Array(again2.prfOutput)
+    const reg = await finishPasskeyRegistration(device1, vault1, again2.response, 'Laptop Touch ID', again2.prfOutput)
+    expect(reg.canUnlockVault).toBe(true)
+    expect(again2.prfOutput.every((b) => b === 0)).toBe(true) // zeroed after use
+    expect((await mailbox()).some((m) => m.to === 'ada@example.com' && /passkey was added/.test(m.subject))).toBe(true)
+    const egress = device1.sent.join('\n')
+    for (const prf of [prfCopy, prf2]) {
+      expect(egress).not.toContain(Buffer.from(prf).toString('base64url'))
+      expect(egress).not.toContain(Buffer.from(prf).toString('base64'))
+    }
+    expect(egress).not.toContain(Buffer.from(vault1.vek).toString('base64'))
+    device1.recordBodies = false
+    expect((await listPasskeys(device1)).map((p) => p.label)).toEqual(expect.arrayContaining(['Laptop Touch ID']))
+
+    // One tap on a fresh device: signed in and decrypted, no password.
+    const phone = client(host)
+    phone.recordBodies = true
+    const { requestId, options: getOpts } = await passkeySignInOptions(phone)
+    const got = authn.get(getOpts, salt, 2)
+    const gotPrf = new Uint8Array(got.prfOutput)
+    const { auth, vault } = await finishPasskeySignIn(phone, requestId, got.response, got.prfOutput, 'Phone')
+    expect(auth.user.email).toBe('ada@example.com')
+    expect(vault!.payload.assets.map((a) => a.title)).toContain(MARKER)
+    expect(phone.sent.join('\n')).not.toContain(Buffer.from(gotPrf).toString('base64url'))
+    // A passkey session can't add more passkeys (that needs the password).
+    await expect(passkeyRegistrationOptions(phone)).rejects.toSatisfy((e: unknown) => e instanceof ApiError && e.code === 'reauth_required')
+
+    // A challenge can't be replayed.
+    await expectStatus(finishPasskeySignIn(client(host), requestId, got.response, null, 'x'), 401)
+    // The wrong PRF output can't unwrap the VEK.
+    const o2 = await passkeySignInOptions(client(host))
+    const g2 = authn.get(o2.options, salt, 2)
+    await expectStatus(finishPasskeySignIn(client(host), o2.requestId, g2.response, new Uint8Array(32).fill(7), 'x'), 401)
+    // A passkey for this site is useless on another tenant's domain.
+    const firm = client('harbour.localhost')
+    const o3 = await passkeySignInOptions(firm)
+    expect(o3.options.rpId).toBe('harbour.localhost')
+    await expectStatus(finishPasskeySignIn(firm, o3.requestId, authn.get({ ...o3.options, rpId: 'localhost' }, salt, 2).response, null, 'x'), 401)
+
+    // Removing it stops it working.
+    const pk = (await listPasskeys(device1)).find((p) => p.label === 'Laptop Touch ID')!
+    await removePasskey(device1, pk.id)
+    const o4 = await passkeySignInOptions(client(host))
+    await expectStatus(finishPasskeySignIn(client(host), o4.requestId, authn.get(o4.options, salt, 2).response, null, 'x'), 401)
+    expect(await listPasskeys(device1)).toHaveLength(0)
+  })
+
   it('hides every law-firm route (404) in PERSONAL_ONLY mode', async () => {
     await expectStatus(device1.post('/api/vault/packet', {}), 404)
     await expectStatus(device1.get('/api/vault/release-cases'), 404)
@@ -211,6 +296,11 @@ describe('PERSONAL_ONLY mode', () => {
       mode: 'PERSONAL_ONLY',
     })
     await saveVault(api, r.vault!, withAsset(r.vault!.payload, asset('Super fund', { institution: 'AustralianSuper', accountType: 'superannuation' }, 'financial')))
+    // A passkey on the account (perhaps planted by someone with a stolen session) must not survive recovery.
+    const authn = new SoftAuthenticator('http://localhost:5173')
+    const salt = passkeyPrfSalt(r.auth.user.tenantId)
+    const made = authn.create((await passkeyRegistrationOptions(api)).options, salt)
+    await finishPasskeyRegistration(api, r.vault!, made.response, 'Planted', made.prfOutput)
 
     const wrongKey = (await register(client(host), {
       email: 'other@example.com', password: 'another password 1', displayName: 'Other', deviceLabel: 'x', createVault: true, kdfParams: TEST_KDF_PARAMS, mode: 'PERSONAL_ONLY',
@@ -231,6 +321,11 @@ describe('PERSONAL_ONLY mode', () => {
     })
     expect(rec.vault.payload.assets[0]!.title).toBe('Super fund')
     await expectStatus(api.get('/api/vault'), 401) // old sessions revoked
+    expect(await listPasskeys(fresh)).toHaveLength(0) // and passkeys removed
+    const o = await passkeySignInOptions(client(host))
+    await expectStatus(finishPasskeySignIn(client(host), o.requestId, authn.get(o.options, salt).response, null, 'x'), 401)
+    const resetMail = (await mailbox()).filter((m) => m.to === 'forgetful@example.com' && /reset with your recovery key/.test(m.subject)).at(-1)!
+    expect(resetMail.body).toContain('passkeys were removed')
     await expectStatus(login(client(host), 'forgetful@example.com', 'original password 1', 'x'), 401)
     const again = client(host)
     await login(again, 'forgetful@example.com', 'brand new password 2', 'x')

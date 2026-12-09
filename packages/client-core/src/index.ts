@@ -11,6 +11,8 @@ import {
   decryptBytes,
   decryptPayload,
   deriveMasterKey,
+  derivePasskeyWrapKey,
+  passkeyPrfSalt,
   deriveRecoveryKeys,
   encryptBytes,
   encryptPayload,
@@ -42,6 +44,8 @@ import {
   DEFAULT_REVIEW_INTERVAL,
   emptyVault,
   type AuthResult,
+  type EnvelopeDTO,
+  type PasskeyDTO,
   type ExecutorCaseView,
   type Mode,
   type MyFirmKeyDTO,
@@ -267,6 +271,133 @@ export async function refreshVault(api: Api, current: UnlockedVault): Promise<Un
   const v = await api.get<VaultDTO>('/api/vault')
   const payload = decryptPayload<VaultPayload>(current.vek, v.blob.envelope, aad.blob(v.vaultId))
   return { ...current, payload, version: v.blob.version, status: v.status, packet: v.packet, review: v.review, passkeys: v.passkeys }
+}
+
+// ---------------------------------------------------------------------------
+// Passkeys. Browser WebAuthn calls live in the web app; these functions only
+// handle the PRF output, which never leaves the device.
+// ---------------------------------------------------------------------------
+
+export { passkeyPrfSalt }
+
+/** Wrap the VEK for a newly registered passkey, using that passkey's PRF output. */
+export function wrapVekForPasskey(vault: UnlockedVault, credentialId: string, prfOutput: Uint8Array) {
+  const key = derivePasskeyWrapKey(prfOutput)
+  try {
+    return wrapKey(key, vault.vek, aad.vekUnderPasskey(vault.vaultId, credentialId))
+  } finally {
+    key.fill(0)
+  }
+}
+
+/** Unwrap the VEK with a passkey's PRF output. Throws if this passkey can't open this vault. */
+export function unwrapVekWithPasskey(vaultId: string, credentialId: string, encPrfVek: any, prfOutput: Uint8Array): Uint8Array {
+  const key = derivePasskeyWrapKey(prfOutput)
+  try {
+    return unwrapKey(key, encPrfVek, aad.vekUnderPasskey(vaultId, credentialId))
+  } catch {
+    throw new ApiError(401, "This passkey can't unlock this vault. Use your password.")
+  } finally {
+    key.fill(0)
+  }
+}
+
+/** Unlock with a passkey (already signed in): the server is only asked for ciphertext. */
+export async function unlockVaultWithPasskey(api: Api, getPrf: (credentialIds: string[]) => Promise<{ credentialId: string; prfOutput: Uint8Array }>): Promise<UnlockedVault> {
+  const v = await api.get<VaultDTO>('/api/vault')
+  if (!v.passkeys.length) throw new ApiError(409, 'No passkey can unlock this vault yet. Use your password.')
+  const { credentialId, prfOutput } = await getPrf(v.passkeys.map((p) => p.credentialId))
+  try {
+    const pk = v.passkeys.find((p) => p.credentialId === credentialId)
+    if (!pk) throw new ApiError(401, "That passkey isn't set up to unlock this vault.")
+    return openVaultWithVek(v, unwrapVekWithPasskey(v.vaultId, credentialId, pk.encPrfVek, prfOutput))
+  } finally {
+    prfOutput.fill(0)
+  }
+}
+
+/** WebAuthn response JSON as produced by the browser (shape kept loose: the server validates it). */
+export interface WebAuthnResponseJSON {
+  id: string
+  rawId: string
+  type: string
+  response: Record<string, unknown>
+  clientExtensionResults: Record<string, unknown>
+  authenticatorAttachment?: string | null
+}
+
+/** Remove PRF output from a WebAuthn response so it is never sent to the server. */
+export function stripPrf<T extends WebAuthnResponseJSON>(r: T): T {
+  const ext = { ...r.clientExtensionResults }
+  if (ext.prf && typeof ext.prf === 'object') {
+    const { results: _drop, ...rest } = ext.prf as Record<string, unknown>
+    ext.prf = rest
+  }
+  return { ...r, clientExtensionResults: ext }
+}
+
+export const passkeyRegistrationOptions = (api: Api) => api.post<{ options: Record<string, any> }>('/api/passkeys/register/options', {})
+
+/**
+ * Save a new passkey. Pass its PRF output when the authenticator gave one: the VEK is then wrapped
+ * for it locally so the passkey can unlock the vault, not just sign in.
+ */
+export async function finishPasskeyRegistration(
+  api: Api,
+  vault: UnlockedVault,
+  response: WebAuthnResponseJSON,
+  label: string,
+  prfOutput: Uint8Array | null,
+): Promise<{ id: string; canUnlockVault: boolean }> {
+  const encPrfVek = prfOutput ? wrapVekForPasskey(vault, response.id, prfOutput) : undefined
+  prfOutput?.fill(0)
+  return api.post('/api/passkeys/register/verify', { response: stripPrf(response), label, encPrfVek })
+}
+
+/**
+ * Adding a passkey needs a password sign-in from the last few minutes (the server answers 403
+ * `reauth_required` otherwise). This signs in again with the password and retires the old session.
+ */
+export async function confirmPassword(api: Api, email: string, password: string, deviceLabel: string): Promise<AuthResult> {
+  const old = api.token
+  const oldSession = old ? await api.get<{ sessions: { id: string; current: boolean }[] }>('/api/sessions').then((r) => r.sessions.find((x) => x.current)?.id) : undefined
+  const auth = await login(api, email, password, deviceLabel)
+  if (oldSession) await api.del(`/api/sessions/${oldSession}`).catch(() => {})
+  return auth
+}
+
+export const listPasskeys = (api: Api) => api.get<{ passkeys: PasskeyDTO[] }>('/api/passkeys').then((r) => r.passkeys)
+export const removePasskey = (api: Api, id: string) => api.del<{ ok: true }>(`/api/passkeys/${id}`)
+
+export const passkeySignInOptions = (api: Api) => api.post<{ requestId: string; options: Record<string, any> }>('/api/auth/passkey/options', {})
+
+/**
+ * Finish a passkey sign-in. With PRF output from the same assertion the vault is unlocked too,
+ * so one tap signs in and decrypts; otherwise `vault` is null and the password is still needed.
+ */
+export async function finishPasskeySignIn(
+  api: Api,
+  requestId: string,
+  response: WebAuthnResponseJSON,
+  prfOutput: Uint8Array | null,
+  deviceLabel: string,
+): Promise<{ auth: AuthResult; vault: UnlockedVault | null }> {
+  const r = await api.post<AuthResult & { credentialId: string; encPrfVek: EnvelopeDTO | null }>('/api/auth/passkey/verify', {
+    requestId,
+    response: stripPrf(response),
+    deviceLabel,
+  })
+  const auth: AuthResult = { token: r.token, sessionId: r.sessionId, user: r.user }
+  api.token = auth.token
+  try {
+    if (!prfOutput || !r.encPrfVek || r.user.role !== 'owner') return { auth, vault: null }
+    // The credential id comes from our own authenticator response, not from the server.
+    if (r.credentialId !== response.id) throw new ApiError(401, 'The server answered for a different passkey.')
+    const v = await api.get<VaultDTO>('/api/vault')
+    return { auth, vault: openVaultWithVek(v, unwrapVekWithPasskey(v.vaultId, response.id, r.encPrfVek, prfOutput)) }
+  } finally {
+    prfOutput?.fill(0)
+  }
 }
 
 /** The owner confirms the vault is current (optionally changing the reminder cadence). */

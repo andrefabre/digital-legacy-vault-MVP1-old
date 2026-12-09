@@ -89,6 +89,18 @@ session expiry and pinning changes (commit `f1581f0`).
 | R2-8 | Firm users didn't check that the unlocked firm private key matches the public key | Low | **Fixed.** Fails closed on a mismatched personal key or grant |
 | R2-9 | Superseded shares stayed sealed to a retired firm key | Info | **Fixed.** Superseded share ciphertext is wiped |
 
+## Passkey review (2026-12-10, #15)
+
+| # | Finding | Severity | Status |
+| --- | --- | --- | --- |
+| P-H1 | A stolen session token could register the attacker's own passkey: permanent sign-in that survived revocation and recovery, and sign-ins that kept pausing the estate release | High | **Fixed.** Adding a passkey needs a password (or recovery-key) sign-in from the last 10 minutes; passkey sessions can't add passkeys. The owner is emailed when one is added. A recovery-key reset deletes every passkey and says so in its email. Tests added |
+| P-M1 | Flooding the public `/auth/passkey/options` endpoint could clear every pending challenge | Medium | **Fixed.** The store evicts the oldest entries, never all of them; separate rate-limit buckets for options and verify; with `TRUST_PROXY=1` the right-most `X-Forwarded-For` hop is used |
+| P-M2 | Removing a passkey doesn't revoke its ability to decrypt a vault copy it already has, because the VEK never rotates | Medium | **Open: #21** (VEK rotation). The removal dialog tells the owner to treat a lost device as compromised |
+| P-M3 | Duplicate credential ids caused a 500; library errors were echoed to the client | Low-Med | **Fixed.** 409 for duplicates, generic error text, detail logged on the server |
+| P-L1..L8 | Distinguishable "not registered" error; user handle unchecked; client trusted the server's credential id; PRF buffers not zeroed; plain-http origin allowed in production; labels unchecked by the guardrail; challenges keyed per user; unconditional counter update | Low | **Fixed.** One generic sign-in error; user handle must match; client uses its own credential id; PRF output zeroed after use; server refuses a non-https `PUBLIC_ORIGIN` without dev tools; labels go through `detectCustodialSecrets`; challenges keyed per session; counter update is conditional |
+
+Confirmed by the review: the PRF output, VEK and password never reach the server (the browser drops PRF results, client-core strips them again, and the server rejects any response that still has them); challenges are single-use, expire after 5 minutes and are tenant-bound; RP ID and origin come from configuration per tenant, not the Host header.
+
 Before any real client data is entered, plan an independent penetration test
 and cryptographic design review. The spec suggests funding this through the
 WA Innovation Booster Grant.

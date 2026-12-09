@@ -6,6 +6,7 @@ import { CATEGORIES, auditLabel, getCategory, type Asset, type AuditEntryDTO, ty
 import { AssetForm } from '../components/AssetForm'
 import { RecoveryKit } from '../components/RecoveryKit'
 import { VaultHealth } from '../components/VaultHealth'
+import { Passkeys } from '../components/Passkeys'
 import { ExecutorChecklist } from '../components/ExecutorChecklist'
 import { Schedule } from '../components/Schedule'
 import { Alert, CaseBadge, VaultBadge, fmtDate, useAction } from '../components/ui'
@@ -255,7 +256,7 @@ export function Security() {
 
   return (
     <div className="stack">
-      <h1>Devices &amp; recovery</h1>
+      <h1>Devices, passkeys &amp; recovery</h1>
       {error && <Alert kind="error">{error}</Alert>}
       <div className="card">
         <h2>Signed-in devices</h2>
@@ -289,6 +290,7 @@ export function Security() {
           </tbody>
         </table>
       </div>
+      <Passkeys />
       <div className="card">
         <h2>Offline recovery key</h2>
         <p className="muted small">If you've lost your recovery kit, generate a new one. The old key stops working immediately.</p>

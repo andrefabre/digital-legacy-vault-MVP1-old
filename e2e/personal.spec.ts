@@ -96,8 +96,52 @@ test.describe.serial('PERSONAL_ONLY mode', () => {
     await page.reload()
     await expect(page.getByRole('heading', { name: 'Unlock your vault' })).toBeVisible()
     await page.fill('input[name=password]', PASSWORD)
-    await page.getByRole('button', { name: 'Unlock' }).click()
+    await page.getByRole('button', { name: 'Unlock', exact: true }).click()
     await expect(page.getByTestId('asset-card')).toHaveCount(2)
+  })
+
+  test('a passkey signs in and unlocks the vault with one tap, and its PRF output stays in the browser', async ({ page }) => {
+    // A virtual platform authenticator with the PRF extension (like Touch ID / Windows Hello).
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('WebAuthn.enable')
+    await cdp.send('WebAuthn.addVirtualAuthenticator', {
+      options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, automaticPresenceSimulation: true },
+    })
+    const bodies: string[] = []
+    page.on('request', (r) => {
+      if (r.url().includes('/api/') && r.postData()) bodies.push(r.postData()!)
+    })
+
+    await login(page, HOST, EMAIL, PASSWORD)
+    await expect(page.getByTestId('asset-card')).toHaveCount(2)
+    await page.getByRole('link', { name: 'Devices & recovery' }).click()
+    await page.fill('input[name=passkeyLabel]', 'E2E Touch ID')
+    await page.getByRole('button', { name: 'Add a passkey' }).click()
+    await expect(page.getByText('Passkey added. You can now sign in and unlock your vault with it')).toBeVisible()
+    await expect(page.getByTestId('passkey-row').filter({ hasText: 'E2E Touch ID' })).toContainText('Yes')
+
+    // Reload locks the vault; the passkey unlocks it without the password.
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Unlock your vault' })).toBeVisible()
+    await page.getByRole('button', { name: 'Unlock with passkey' }).click()
+    await expect(page.getByTestId('asset-card')).toHaveCount(2)
+
+    // Signed out completely: one tap signs in and decrypts.
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await page.goto(url(HOST, '/login'))
+    await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
+    await expect(page.getByTestId('asset-card')).toHaveCount(2)
+
+    // The PRF output (which derives the key that opens the vault key) was never sent to the server.
+    const prfSent = bodies.filter((b) => /"prf":\{[^}]*"results"/.test(b))
+    expect(prfSent).toEqual([])
+    expect(bodies.some((b) => b.includes('encPrfVek'))).toBe(true)
+
+    // Remove it again so later tests start without one.
+    await page.getByRole('link', { name: 'Devices & recovery' }).click()
+    page.once('dialog', (d) => d.accept())
+    await page.getByTestId('passkey-row').filter({ hasText: 'E2E Touch ID' }).getByRole('button', { name: 'Remove' }).click()
+    await expect(page.getByTestId('passkey-row')).toHaveCount(0)
   })
 
   test('law-firm features do not exist in personal mode', async ({ page }) => {

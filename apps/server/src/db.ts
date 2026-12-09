@@ -30,7 +30,7 @@ const TENANT_TABLES = [
 ] as const
 
 /** Bump when the schema changes. Prototype policy: no migrations, `npm run setup` rebuilds the local DB. */
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 const SCHEMA = /* sql */ `
 create table if not exists tenants (
@@ -100,6 +100,8 @@ create table if not exists sessions (
   user_id uuid not null references users(id) on delete cascade,
   token_hash text unique not null,
   device_label text not null,
+  -- How this session was created: 'password', 'recovery' or 'passkey'. Adding a passkey needs a fresh password session.
+  auth_method text not null default 'password',
   created_at timestamptz not null default now(),
   last_seen_at timestamptz not null default now(),
   revoked_at timestamptz

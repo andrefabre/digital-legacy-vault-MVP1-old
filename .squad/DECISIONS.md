@@ -104,3 +104,9 @@ The Master Key (MK) is derived with Argon2id from the password plus a per-vault 
 **Context:** #16. Executors need practical next steps, but the platform must not give legal advice or learn what is in the vault.
 **Decision:** Guidance rules live in `@vault/shared` and run in the executor's (or owner's) browser over the decrypted payload. Owner-written claim instructions come first; generic steps name the official channel instead of linking to URLs that go stale. Checklist ticks stay in the browser's localStorage.
 **Alternatives considered:** Server-side guidance (would need plaintext); an LLM assistant (cost, and the payload must not leave the browser).
+
+## 2026-12-09 — Passkeys sign in on the server and unlock in the browser (WebAuthn PRF)
+**Decided by:** architect
+**Context:** #15. Typing a long password on every device is the main friction for owners, but the server must never hold anything that opens the VEK.
+**Decision:** Owners can register discoverable passkeys (user verification required, RP ID = tenant domain). The server verifies sign-in with `@simplewebauthn/server`. With the PRF extension, the browser derives a wrap key from the PRF output (salt bound to the tenant) and stores a per-passkey copy of the VEK, AAD-bound to vault and credential. The PRF output is stripped before anything is sent, and the server rejects responses that still contain it. Without PRF, a passkey is sign-in only. Passkeys are owner-only for now. Firm staff keep password unlock for the firm key, because a PRF-wrapped firm key would add another path to every vault.
+**Alternatives considered:** Passkey as sign-in only (half the friction remains); storing a password-derived key in the browser (persists key material at rest); WebAuthn largeBlob (worse browser support than PRF).

@@ -184,6 +184,8 @@ export const aad = {
   blob: (vaultId: string) => `dlv:v1:${vaultId}:blob`,
   vekUnderMk: (vaultId: string) => `dlv:v1:${vaultId}:vek-mk`,
   vekUnderRk: (vaultId: string) => `dlv:v1:${vaultId}:vek-rk`,
+  /** The VEK wrapped under one passkey's PRF-derived key. */
+  vekUnderPasskey: (vaultId: string, credentialId: string) => `dlv:v1:${vaultId}:vek-passkey:${credentialId}`,
   /** A firm user's personal private key, wrapped under Argon2id(their password). */
   staffPrivateKey: (tenantId: string, email: string) => `dlv:v1:${tenantId}:${email}:staff-sk`,
 }
@@ -222,6 +224,24 @@ export function deriveRecoveryKeys(rk: Uint8Array): { wrapKey: Uint8Array; authK
     wrapKey: s().crypto_kdf_derive_from_key(32, 1, 'dlvrecov', rk),
     authKey: s().crypto_kdf_derive_from_key(32, 2, 'dlvrecov', rk),
   }
+}
+
+// ---------------------------------------------------------------------------
+// Passkeys (WebAuthn PRF)
+// ---------------------------------------------------------------------------
+
+/**
+ * The PRF input ("salt") for a tenant. It isn't secret: the authenticator mixes it with a per-credential
+ * secret that never leaves the device, so each passkey yields its own 32-byte output.
+ */
+export function passkeyPrfSalt(tenantId: string): Uint8Array {
+  return sha256(utf8(`dlv:v1:prf-salt:${tenantId}`))
+}
+
+/** Key that wraps the VEK for one passkey, derived from that passkey's PRF output. */
+export function derivePasskeyWrapKey(prfOutput: Uint8Array): Uint8Array {
+  if (prfOutput.length < 32) throw new Error('PRF output too short')
+  return s().crypto_kdf_derive_from_key(32, 1, 'dlvpasky', prfOutput.slice(0, 32))
 }
 
 // ---------------------------------------------------------------------------

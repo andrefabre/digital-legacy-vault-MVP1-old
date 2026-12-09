@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react'
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
-import { login, recoverWithRecoveryKey, register, unlockFirmAccess, unlockVault } from '@vault/client-core'
+import { finishPasskeySignIn, login, passkeySignInOptions, recoverWithRecoveryKey, register, unlockFirmAccess, unlockVault, unlockVaultWithPasskey } from '@vault/client-core'
 import { RecoveryKit } from '../components/RecoveryKit'
 import { Alert, Field, useAction } from '../components/ui'
+import { getPasskey, passkeysSupported, prfForUnlock } from '../lib/passkeys'
 import { api, deviceLabel, kdfParams, useSession } from '../lib/session'
 
 const MIN_PASSWORD = 12
@@ -140,11 +141,21 @@ export function Register() {
 }
 
 export function Login() {
-  const { setAuthenticated, setVault, setFirmAccess } = useSession()
+  const { config, setAuthenticated, setVault, setFirmAccess } = useSession()
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const { busy, error, run } = useAction()
+  const withPasskey = () =>
+    run(async () => {
+      const { requestId, options } = await passkeySignInOptions(api)
+      const { response, prfOutput } = await getPasskey(options, config!.tenantId)
+      const { auth, vault } = await finishPasskeySignIn(api, requestId, response, prfOutput, deviceLabel())
+      setAuthenticated(auth.token, auth.user)
+      if (auth.user.role !== 'owner') return navigate('/firm')
+      if (vault) setVault(vault)
+      navigate(vault ? '/vault' : '/unlock')
+    })
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
     run(async () => {
@@ -174,6 +185,11 @@ export function Login() {
           {busy ? 'Verifying & decrypting…' : 'Sign in'}
         </button>
       </form>
+      {passkeysSupported() && (
+        <button type="button" className="btn secondary block" style={{ marginTop: '0.75rem' }} disabled={busy} onClick={withPasskey}>
+          Sign in with a passkey
+        </button>
+      )}
       <p className="small muted" style={{ marginTop: '1rem' }}>
         Forgot your password? <Link to="/forgot">Use your offline recovery key</Link>
       </p>
@@ -209,6 +225,21 @@ export function Unlock() {
           <button className="btn" disabled={busy}>
             {busy ? 'Decrypting…' : 'Unlock'}
           </button>
+          {passkeysSupported() && (
+            <button
+              type="button"
+              className="btn secondary"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  setVault(await unlockVaultWithPasskey(api, (ids) => prfForUnlock(location.hostname, user.tenantId, ids)))
+                  navigate('/vault')
+                })
+              }
+            >
+              Unlock with passkey
+            </button>
+          )}
           <button type="button" className="btn ghost" onClick={() => signOut()}>
             Use a different account
           </button>

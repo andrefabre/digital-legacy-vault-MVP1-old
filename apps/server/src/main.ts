@@ -11,11 +11,19 @@ const dataDir = resolve(process.env.DATA_DIR ?? '.data')
 // Opt-in only: `npm run dev` passes --dev-tools. Never enable in a deployed environment.
 const devTools = process.env.DEV_TOOLS === '1' || process.argv.includes('--dev-tools')
 
+const publicOrigin = process.env.PUBLIC_ORIGIN ?? 'http://{domain}:5173'
+// Passkeys and session tokens rely on HTTPS outside local development. Refuse a plain-http origin
+// unless it is localhost or dev tools are on.
+if (!devTools && !/^https:\/\//.test(publicOrigin) && !/^http:\/\/(\{domain\}|[^/]*localhost)(:\d+)?$/.test(publicOrigin.replace(/^http:\/\/\{domain\}$/, ''))) {
+  console.error(`PUBLIC_ORIGIN must be https:// in a deployed environment (got ${publicOrigin}).`)
+  process.exit(1)
+}
+
 const ctx = await createContext({
   dataDir,
   devTools,
   allowedModes: parseAllowedModes(process.env.ALLOWED_MODES),
-  publicOrigin: process.env.PUBLIC_ORIGIN ?? 'http://{domain}:5173',
+  publicOrigin,
   rateLimit: process.env.RATE_LIMIT !== '0',
   allowWeakKdf: process.env.ALLOW_WEAK_KDF === '1',
 })

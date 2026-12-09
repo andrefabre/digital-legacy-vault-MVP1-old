@@ -47,7 +47,7 @@ export async function login(page: Page, host: string, email: string, password: s
   await page.goto(url(host, '/login'))
   await page.fill('input[name=email]', email)
   await page.fill('input[name=password]', password)
-  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
 }
 
 export async function addAsset(page: Page, category: string, title: string, fields: Record<string, string>) {

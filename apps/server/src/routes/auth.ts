@@ -53,11 +53,13 @@ async function findInvite(q: Q, code: string | undefined, mail: string): Promise
   return inv
 }
 
-export async function createSession(c: C, q: Q, userId: string, deviceLabel: string) {
+export type AuthMethod = 'password' | 'recovery' | 'passkey'
+
+export async function createSession(c: C, q: Q, userId: string, deviceLabel: string, method: AuthMethod = 'password') {
   const token = newToken()
   const r = await q.query<{ id: string }>(
-    'insert into sessions (tenant_id, user_id, token_hash, device_label, created_at, last_seen_at) values ($1,$2,$3,$4,$5,$5) returning id',
-    [c.get('tenant').id, userId, sha256b64(token), deviceLabel.slice(0, 120) || 'Unknown device', c.get('ctx').sessionClock.now()],
+    'insert into sessions (tenant_id, user_id, token_hash, device_label, auth_method, created_at, last_seen_at) values ($1,$2,$3,$4,$5,$6,$6) returning id',
+    [c.get('tenant').id, userId, sha256b64(token), deviceLabel.slice(0, 120) || 'Unknown device', method, c.get('ctx').sessionClock.now()],
   )
   return { token, sessionId: r.rows[0]!.id }
 }
@@ -345,17 +347,19 @@ authRoutes.post('/recover/finish', rateLimit('recover', 10), async (c) => {
       pending.vaultId,
     ])
     await q.query('update sessions set revoked_at = $1 where user_id = $2 and revoked_at is null', [ctx.sessionClock.now(), pending.userId])
+    // Passkeys go too: one added from a stolen session must not survive the owner taking the account back.
+    const removed = await q.query('delete from webauthn_credentials where user_id = $1', [pending.userId])
     await sendMail(
       q,
       tenant.id,
       pending.email,
       'Your vault password was reset with your recovery key',
-      `Your vault password was reset using your offline recovery key, and all other devices were signed out.\n\nIf this wasn't you, contact ${tenant.name} immediately.\n${linkFor(ctx, tenant.domain, '/login')}`,
+      `Your vault password was reset using your offline recovery key. All other devices were signed out${removed.affectedRows ? ' and your passkeys were removed (add them again in Devices & recovery)' : ''}.\n\nIf this wasn't you, contact ${tenant.name} immediately.\n${linkFor(ctx, tenant.domain, '/login')}`,
     )
     if (c.get('features').auditLog) {
       await appendAudit(q, tenant.id, now, { actor: `owner:${pending.email}`, action: 'owner_recovered_with_recovery_key', vaultId: pending.vaultId })
     }
-    const s = await createSession(c, q, pending.userId, deviceLabel)
+    const s = await createSession(c, q, pending.userId, deviceLabel, 'recovery')
     return { ...s, user: await loadSessionUser(q, pending.userId) }
   })
   return c.json(result)

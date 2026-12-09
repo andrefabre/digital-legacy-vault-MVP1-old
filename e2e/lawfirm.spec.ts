@@ -57,7 +57,7 @@ async function unlockFirmIfPrompted(admin: Page) {
   await expect(prompt.or(admin.getByTestId('firm-access-ok')).or(admin.getByRole('button', { name: 'Release Share B to executor' })).first()).toBeVisible()
   if (await prompt.isVisible()) {
     await prompt.locator('input[name=unlockPassword]').fill(ADMIN.password)
-    await prompt.getByRole('button', { name: 'Unlock' }).click()
+    await prompt.getByRole('button', { name: 'Unlock', exact: true }).click()
     await expect(prompt).toHaveCount(0)
   }
 }
@@ -110,7 +110,7 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
     // The admin grants Sol access to the firm key (sealed to Sol's personal key in the admin's browser).
     await admin.reload()
     await admin.fill('input[name=unlockPassword]', ADMIN.password) // a reload forgets keys; the password unlocks them again
-    await admin.getByRole('button', { name: 'Unlock' }).click()
+    await admin.getByRole('button', { name: 'Unlock', exact: true }).click()
     const solRow = admin.getByTestId('staff-row').filter({ hasText: 'Sol Staff' })
     await solRow.getByRole('button', { name: 'Grant access' }).click()
     const grant = admin.getByTestId('grant-form')
@@ -134,7 +134,7 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
     // The client is alerted in-app and by email.
     await client.reload()
     await client.fill('input[name=password]', 'Alice Client secret pw')
-    await client.getByRole('button', { name: 'Unlock' }).click()
+    await client.getByRole('button', { name: 'Unlock', exact: true }).click()
     await expect(client.getByTestId('release-alert')).toBeVisible()
     expect((await linkFromMail(request, 'eve@exec.test', '/recover?code='))).toContain(encodeURIComponent(code))
 
@@ -211,7 +211,7 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
 
     await client.reload()
     await client.fill('input[name=password]', 'Cara Client secret pw')
-    await client.getByRole('button', { name: 'Unlock' }).click()
+    await client.getByRole('button', { name: 'Unlock', exact: true }).click()
     await expect(client.getByTestId('firm-key-changed')).toBeVisible()
     await client.getByRole('button', { name: /trust the new key/ }).click()
     await expect(client.getByTestId('firm-key-changed')).toHaveCount(0)
