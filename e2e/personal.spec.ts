@@ -35,6 +35,19 @@ test.describe.serial('PERSONAL_ONLY mode', () => {
     })
     await expect(page.getByTestId('asset-count')).toHaveText('2')
 
+    // Vault health points at real gaps, and the owner can set how often they're reminded to review.
+    const health = page.getByTestId('vault-health')
+    await expect(health).toContainText('Every asset says how to claim it')
+    await expect(health).toContainText('without claim instructions')
+    await health.locator('select[name=reviewInterval]').selectOption('12')
+    await expect(health.locator('select[name=reviewInterval]')).toHaveValue('12')
+    await expect(page.getByTestId('review-row')).toContainText('Last reviewed')
+
+    // The owner can preview exactly what their executor will be told.
+    await page.getByRole('button', { name: /Preview asset schedule/ }).click()
+    await expect(page.getByTestId('executor-checklist')).toContainText('What your executor will see')
+    await expect(page.getByTestId('executor-checklist')).toContainText('Westpac')
+
     const egress = bodies.join('\n')
     expect(egress).not.toContain(CANARY)
     expect(egress).not.toContain(PASSWORD)

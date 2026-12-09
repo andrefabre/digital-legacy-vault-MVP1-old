@@ -20,6 +20,8 @@ import {
   generateSalt,
   generateVaultKey,
   keyFingerprint,
+  keyPairMatches,
+  normaliseFingerprint,
   openSealed,
   parseRecoveryKey,
   randomId,
@@ -36,6 +38,8 @@ import {
   type KeyPair,
 } from '@vault/crypto-sdk'
 import {
+  addMonths,
+  DEFAULT_REVIEW_INTERVAL,
   emptyVault,
   type AuthResult,
   type ExecutorCaseView,
@@ -127,6 +131,9 @@ export interface UnlockedVault {
   version: number
   status: VaultStatus
   packet: VaultDTO['packet']
+  review: VaultDTO['review']
+  /** Passkeys that can unlock this vault on this or other devices (wrapped VEK per credential). */
+  passkeys: VaultDTO['passkeys']
 }
 
 export interface RegisterInput {
@@ -193,7 +200,18 @@ export async function register(api: Api, input: RegisterInput): Promise<Register
       blob: encryptPayload(vek, payload, aad.blob(vaultId)),
     }
     mk.fill(0)
-    vault = { vaultId, mode: input.mode, vek, payload, version: 1, status: 'active', packet: null }
+    const now = new Date()
+    vault = {
+      vaultId,
+      mode: input.mode,
+      vek,
+      payload,
+      version: 1,
+      status: 'active',
+      packet: null,
+      review: { intervalMonths: DEFAULT_REVIEW_INTERVAL, lastReviewedAt: now.toISOString(), nextReviewAt: addMonths(now, DEFAULT_REVIEW_INTERVAL).toISOString() },
+      passkeys: [],
+    }
     recoveryKey = rk.display
   }
   const auth = await api.post<AuthResult>('/api/auth/register/finish', {
@@ -235,15 +253,26 @@ export async function unlockVault(api: Api, password: string): Promise<UnlockedV
   } finally {
     mk.fill(0)
   }
+  return openVaultWithVek(v, vek)
+}
+
+/** Decrypt a fetched vault with a VEK obtained any way (password, passkey, recovery key). */
+export function openVaultWithVek(v: VaultDTO, vek: Uint8Array): UnlockedVault {
   const payload = decryptPayload<VaultPayload>(vek, v.blob.envelope, aad.blob(v.vaultId))
-  return { vaultId: v.vaultId, mode: v.mode, vek, payload, version: v.blob.version, status: v.status, packet: v.packet }
+  return { vaultId: v.vaultId, mode: v.mode, vek, payload, version: v.blob.version, status: v.status, packet: v.packet, review: v.review, passkeys: v.passkeys }
 }
 
 /** Re-fetch metadata and ciphertext (e.g. after another device saved) and decrypt with the in-memory VEK. */
 export async function refreshVault(api: Api, current: UnlockedVault): Promise<UnlockedVault> {
   const v = await api.get<VaultDTO>('/api/vault')
   const payload = decryptPayload<VaultPayload>(current.vek, v.blob.envelope, aad.blob(v.vaultId))
-  return { ...current, payload, version: v.blob.version, status: v.status, packet: v.packet }
+  return { ...current, payload, version: v.blob.version, status: v.status, packet: v.packet, review: v.review, passkeys: v.passkeys }
+}
+
+/** The owner confirms the vault is current (optionally changing the reminder cadence). */
+export async function markReviewed(api: Api, vault: UnlockedVault, intervalMonths?: number): Promise<UnlockedVault> {
+  const { review } = await api.post<{ review: VaultDTO['review'] }>('/api/vault/review', intervalMonths ? { intervalMonths } : {})
+  return { ...vault, review }
 }
 
 export async function saveVault(api: Api, vault: UnlockedVault, payload: VaultPayload): Promise<UnlockedVault> {
@@ -284,7 +313,17 @@ export async function recoverWithRecoveryKey(
   })
   mk.fill(0)
   api.token = auth.token
-  const vault = await refreshVault(api, { vaultId: start.vaultId, mode: input.mode, vek, payload: emptyVault(''), version: 0, status: 'active', packet: null })
+  const vault = await refreshVault(api, {
+    vaultId: start.vaultId,
+    mode: input.mode,
+    vek,
+    payload: emptyVault(''),
+    version: 0,
+    status: 'active',
+    packet: null,
+    review: { intervalMonths: DEFAULT_REVIEW_INTERVAL, lastReviewedAt: null, nextReviewAt: null },
+    passkeys: [],
+  })
   return { auth, vault }
 }
 
@@ -336,9 +375,18 @@ export async function unlockFirmAccess(api: Api, password: string, me: { tenantI
   } finally {
     kek.fill(0)
   }
-  const firm = k.grant ? { publicKey: fromB64(k.grant.firmPublicKey), privateKey: openSealed(personal, k.grant.sealedFirmPrivateKey) } : null
+  if (!keyPairMatches(personal)) throw new ApiError(409, 'Your stored key is corrupt. Contact a firm admin.')
+  let firm: KeyPair | null = null
+  if (k.grant) {
+    firm = { publicKey: fromB64(k.grant.firmPublicKey), privateKey: openSealed(personal, k.grant.sealedFirmPrivateKey) }
+    // Fail closed on a bad grant: a mismatched pair would reseal shares nobody can open.
+    if (!keyPairMatches(firm)) throw new ApiError(409, "Your firm-key grant doesn't match the firm's public key. Ask an admin to grant access again.")
+  }
   return { personal, firm }
 }
+
+/** The fingerprint a firm user reads out to an admin, computed from their own unlocked key, not from the server. */
+export const myStaffFingerprint = (access: FirmAccess) => keyFingerprint(access.personal.publicKey)
 
 /** First firm admin: generate the firm key pair in the browser and grant it to themselves. */
 export async function setupFirmKeys(api: Api, access: FirmAccess): Promise<KeyPair> {
@@ -347,8 +395,15 @@ export async function setupFirmKeys(api: Api, access: FirmAccess): Promise<KeyPa
   return kp
 }
 
-/** Admin: give a firm user access to the firm key by sealing it to their personal public key. */
-export async function grantFirmKey(api: Api, firm: KeyPair, staff: { userId: string; publicKey: string }) {
+/**
+ * Admin: give a firm user access to the firm key by sealing it to their personal public key.
+ * The public key comes from the server, so the admin must type the fingerprint the colleague reads out
+ * from their own screen. A substituted key (a compromised server trying to get the firm key) won't match.
+ */
+export async function grantFirmKey(api: Api, firm: KeyPair, staff: { userId: string; publicKey: string }, confirmedFingerprint: string) {
+  if (normaliseFingerprint(confirmedFingerprint) !== keyFingerprint(staff.publicKey)) {
+    throw new ApiError(422, "That fingerprint doesn't match this person's key. Ask them to read it from their own screen. Don't grant access until it matches.")
+  }
   return api.post(`/api/firm/staff/${staff.userId}/grant`, {
     firmPublicKey: toB64(firm.publicKey),
     sealedFirmPrivateKey: sealToPublicKey(staff.publicKey, firm.privateKey),
@@ -356,21 +411,37 @@ export async function grantFirmKey(api: Api, firm: KeyPair, staff: { userId: str
 }
 
 /**
- * Admin: rotate the firm key. Every current Share B is opened with the old key and resealed to the
- * new one in this browser; the new private key is sealed to each active firm user. Returns the new key.
+ * Admin: rotate the firm key. Every current Share B is opened with the old key and resealed to the new
+ * one in this browser, then test-opened again before anything is sent, so a bug can't destroy shares.
+ * The new key is granted only to the rotating admin: colleagues are re-granted one by one with
+ * in-person fingerprint confirmation, so a server can't slip in a key of its own during rotation.
  */
-export async function rotateFirmKey(api: Api, oldFirm: KeyPair): Promise<KeyPair> {
+export async function rotateFirmKey(api: Api, access: FirmAccess): Promise<KeyPair> {
+  const oldFirm = access.firm
+  if (!oldFirm) throw new ApiError(409, "You don't have access to the firm key.")
   const m = await api.get<RotationMaterialDTO>('/api/firm/keys/rotation')
   if (m.currentPublicKey !== toB64(oldFirm.publicKey)) throw new ApiError(409, 'Your unlocked firm key is out of date. Sign in again.')
   const next = generateKeyPair()
   const reseals = m.shares.map((s) => {
     const share = openSealed(oldFirm, s.sealedShareB)
     const sealedShareB = sealToPublicKey(next.publicKey, share)
+    const check = openSealed(next, sealedShareB)
+    const ok = check.length === share.length && check.every((b, i) => b === share[i])
     share.fill(0)
+    check.fill(0)
+    if (!ok) throw new ApiError(500, 'Resealing check failed. Nothing was changed.')
     return { id: s.id, sealedShareB }
   })
-  const grants = m.staff.map((u) => ({ userId: u.userId, sealedFirmPrivateKey: sealToPublicKey(u.publicKey, next.privateKey) }))
-  await api.post('/api/firm/keys/rotate', { oldPublicKey: m.currentPublicKey, newPublicKey: toB64(next.publicKey), reseals, grants })
+  const mine = sealToPublicKey(access.personal.publicKey, next.privateKey)
+  if (!keyPairMatches({ publicKey: next.publicKey, privateKey: openSealed(access.personal, mine) })) throw new ApiError(500, 'Grant check failed. Nothing was changed.')
+  const me = m.staff.find((u) => u.publicKey === toB64(access.personal.publicKey))
+  if (!me) throw new ApiError(409, 'Your account is not listed as an active firm user.')
+  await api.post('/api/firm/keys/rotate', {
+    oldPublicKey: m.currentPublicKey,
+    newPublicKey: toB64(next.publicKey),
+    reseals,
+    grants: [{ userId: me.userId, sealedFirmPrivateKey: mine }],
+  })
   return next
 }
 

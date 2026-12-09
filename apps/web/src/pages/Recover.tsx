@@ -14,6 +14,7 @@ import {
   type KeyPair,
 } from '@vault/client-core'
 import type { ExecutorCaseView, VaultPayload } from '@vault/shared'
+import { ExecutorChecklist } from '../components/ExecutorChecklist'
 import { Schedule } from '../components/Schedule'
 import { Alert, CaseBadge, Field, fmtDate, useAction } from '../components/ui'
 import { api } from '../lib/session'
@@ -86,14 +87,7 @@ export function Recover() {
           deceasedName={view.ownerName}
           onExport={(kind) => api.post('/api/recover/case/events', { event: kind === 'csv' ? 'schedule_exported_csv' : 'schedule_printed' }).catch(() => {})}
         />
-        <div className="card no-print">
-          <h2>Next steps after the Grant of Probate</h2>
-          <p className="small">
-            Use each asset's <em>claim instructions</em> to contact the institution through its official deceased-estates channel. For self-custody crypto,
-            the schedule tells you where hardware and backups are physically kept. Engage a specialist to transfer funds. The vault never held keys or
-            seed phrases.
-          </p>
-        </div>
+        <ExecutorChecklist payload={result.payload} storageKey={`dlv.checklist.${view.caseId}`} />
       </div>
     )
   }

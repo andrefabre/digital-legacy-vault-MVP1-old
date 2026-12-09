@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { createApp } from './app.ts'
 import { createContext, parseAllowedModes } from './context.ts'
 import { sweepAllTenants } from './release.ts'
+import { sweepReviewReminders } from './reminders.ts'
 import { PERSONAL_TENANT, upsertTenant } from './tenants.ts'
 
 const port = Number(process.env.PORT ?? 8787)
@@ -25,8 +26,11 @@ serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, (info) => {
   console.log(`vault API on http://127.0.0.1:${info.port} (data: ${dataDir}, devTools: ${devTools})`)
 })
 
-// Release Share C for expired cooling-off periods once a minute.
-setInterval(() => void sweepAllTenants(ctx).catch((e) => console.error('sweep failed', e)), 60_000)
+// Release Share C for expired cooling-off periods, and send due review reminders, once a minute.
+setInterval(() => {
+  void sweepAllTenants(ctx).catch((e) => console.error('sweep failed', e))
+  void sweepReviewReminders(ctx).catch((e) => console.error('reminder sweep failed', e))
+}, 60_000)
 
 const shutdown = async () => {
   await ctx.db.close()

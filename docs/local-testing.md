@@ -55,7 +55,14 @@ leaves them off. The black **DEV TOOLS** bar at the bottom of every page links t
    request. Reloading any tab locks the vault until you re-enter the password.
 6. **Forgot password:** sign out → **Sign in → Use your offline recovery key**,
    then enter the email, recovery key and a new password.
-7. Confirm law-firm features don't exist: http://localhost:5173/recover and
+7. **Vault health** on the dashboard lists real gaps (assets without claim
+   instructions, wallets without a location, no passkey). Choose how often to
+   be reminded to review, or click **Everything's up to date**. To see the
+   reminder email, click **+14 days** on the dev bar a dozen times (or use the
+   API) to pass the due date; it appears in the mailbox.
+8. **Preview asset schedule** also shows *What your executor will see*: the
+   practical next steps generated for each asset.
+9. Confirm law-firm features don't exist: http://localhost:5173/recover and
    `/firm` show *Not found*, and `POST /api/recover/claim` returns 404.
 
 ## 3. LAW_FIRM_WHITE_LABEL walkthrough
@@ -78,10 +85,14 @@ the case can request the escrow share.
   *Firm admin invite for summit* link that `npm run setup` printed (it's also
   in the mailbox), register, then **Generate firm keys**.
 - **Firm users** panel (admins): invite a staff member, then **Grant access**
-  once they've registered. **Deactivate** signs them out everywhere and removes
-  their access. **Firm key → Rotate firm key** issues a new key, reseals every
-  client's Share B, and grants it only to active users. Clients then see a
-  *firm key has changed* notice the next time they unlock.
+  once they've registered. You'll be asked for their **key fingerprint**: they
+  read it from the top of *their* portal (in real life, in person or by
+  phone). A wrong fingerprint is refused, which is what stops a compromised
+  server from swapping in its own key. **Deactivate** signs them out
+  everywhere and removes their access. **Firm key → Rotate firm key** issues a
+  new key and reseals every client's Share B. Only you hold the new key
+  afterwards, so re-grant colleagues the same way. Clients then see a *firm
+  key has changed* notice the next time they unlock.
 - To create another firm: stop `npm run dev`, then run
   `npm run tenant:create -- --slug acme --name "Acme Legal" --admin-email admin@acme.test --primary "#4338ca"`.
 

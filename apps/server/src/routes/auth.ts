@@ -6,7 +6,7 @@
 import { Hono } from 'hono'
 import { createHash } from 'node:crypto'
 import * as opaque from '@serenity-kit/opaque'
-import type { AuthResult, DeviceSessionDTO, NewVaultDTO, Role, SessionUser, StaffKeyDTO } from '@vault/shared'
+import { addMonths, DEFAULT_REVIEW_INTERVAL, type AuthResult, type DeviceSessionDTO, type NewVaultDTO, type Role, type SessionUser, type StaffKeyDTO } from '@vault/shared'
 import { appendAudit } from '../audit.ts'
 import { linkFor, newToken, normaliseCode, safeEqual, sendMail, sha256b64 } from '../context.ts'
 import type { Q } from '../db.ts'
@@ -160,13 +160,11 @@ authRoutes.post('/register/finish', rateLimit('register', 30), async (c) => {
     const userId = u.rows[0]!.id
     const now = ctx.clock.now()
     if (vault) {
-      await q.query('insert into vault_metadata (vault_id, tenant_id, owner_user_id, mode, created_at, updated_at) values ($1,$2,$3,$4,$5,$5)', [
-        vault.vaultId,
-        tenant.id,
-        userId,
-        tenant.mode,
-        now,
-      ])
+      await q.query(
+        `insert into vault_metadata (vault_id, tenant_id, owner_user_id, mode, review_interval_months, last_reviewed_at, next_review_at, created_at, updated_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$6,$6)`,
+        [vault.vaultId, tenant.id, userId, tenant.mode, DEFAULT_REVIEW_INTERVAL, now, addMonths(now, DEFAULT_REVIEW_INTERVAL)],
+      )
       await q.query(
         `insert into vault_keys (vault_id, tenant_id, kdf_salt, kdf_params, enc_mk_vek, enc_rk_vek, recovery_verifier, updated_at)
          values ($1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -251,8 +249,10 @@ authRoutes.post('/login/finish', rateLimit('login', 30), async (c) => {
         vaultId: user.vaultId,
         details: { device: deviceLabel.slice(0, 120) || 'Unknown device' },
       })
-      // Proof of life: an owner signing in puts any running Share C cooling-off on hold.
-      if (owner && user.vaultId) await pauseCoolingOffOnOwnerSignIn(ctx, q, tenant, user.vaultId, user.email)
+    }
+    // Proof of life: an owner signing in puts any running Share C cooling-off on hold.
+    if (c.get('features').thresholdRelease && user.role === 'owner' && user.vaultId) {
+      await pauseCoolingOffOnOwnerSignIn(ctx, q, tenant, user.vaultId, user.email)
     }
     return { ...s, user }
   })

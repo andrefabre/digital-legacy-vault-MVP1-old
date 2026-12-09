@@ -12,6 +12,7 @@ import type { DevMail } from '@vault/shared'
 import { hostOf, iso, type Env } from '../http.ts'
 import { appendAudit } from '../audit.ts'
 import { sweepAllTenants } from '../release.ts'
+import { sweepReviewReminders } from '../reminders.ts'
 
 export const devRoutes = new Hono<Env>()
 
@@ -61,5 +62,6 @@ devRoutes.post('/clock', async (c) => {
     )
   }
   const released = await sweepAllTenants(ctx)
-  return c.json({ now: ctx.clock.now().toISOString(), offsetDays: ctx.clock.offsetMs / 86_400_000, sharesReleased: released })
+  const reminders = await sweepReviewReminders(ctx)
+  return c.json({ now: ctx.clock.now().toISOString(), offsetDays: ctx.clock.offsetMs / 86_400_000, sharesReleased: released, remindersSent: reminders })
 })

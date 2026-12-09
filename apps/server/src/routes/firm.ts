@@ -19,7 +19,7 @@ import {
 } from '@vault/shared'
 import { appendAudit, listAudit, verifyChain } from '../audit.ts'
 import { linkFor, newHumanCode, normaliseCode, sendMail, sha256b64, type AppContext } from '../context.ts'
-import { updateOwnTenant, type Q } from '../db.ts'
+import type { Q } from '../db.ts'
 import { actorOf, b64, body, email, fail, iso, requireAuth, requireFeature, str, uuid, type Env, type TenantRow } from '../http.ts'
 import { CASE_SELECT, deriveStatus, sweepCoolingOff, toCaseDTO, type CaseRow } from '../release.ts'
 
@@ -32,6 +32,17 @@ const actor = actorOf
 // Firm X25519 key pair. Generated in a firm admin's browser; the private key
 // only ever exists on the server sealed to individual firm users' personal keys.
 // ---------------------------------------------------------------------------
+
+/** The firm key as of now, read inside the transaction and locked, so a concurrent rotation can't slip past. */
+export async function lockedFirmKey(q: Q, tenantId: string): Promise<string | null> {
+  const r = await q.query<{ firm_public_key: string | null }>('select firm_public_key from tenants where id = $1 for update', [tenantId])
+  return r.rows[0]?.firm_public_key ?? null
+}
+
+async function notifyFirmUsers(q: Q, tenantId: string, exceptUserId: string, subject: string, body: string) {
+  const r = await q.query<{ email: string }>(`select email from users where role in ('firm_admin','firm_staff') and deactivated_at is null and id <> $1`, [exceptUserId])
+  for (const u of r.rows) await sendMail(q, tenantId, u.email, subject, body)
+}
 
 async function currentGrantee(q: Q, userId: string) {
   const r = await q.query<{ key_public: string | null; deactivated_at: Date | null; role: Role }>(
@@ -84,6 +95,7 @@ firmRoutes.post('/keys', requireAuth('firm_admin'), async (c) => {
   const publicKey = b64(b.publicKey, 'publicKey', 64)
   const sealedForMe = b64(b.sealedFirmPrivateKey, 'sealedFirmPrivateKey', 300)
   await ctx.db.withTenant(tenant.id, async (q) => {
+    if (await lockedFirmKey(q, tenant.id)) fail(409, 'Firm keys are already configured')
     const me = await currentGrantee(q, c.get('auth').userId)
     if (!me?.key_public) fail(409, 'Your account has no personal key')
     const now = ctx.clock.now()
@@ -96,8 +108,7 @@ firmRoutes.post('/keys', requireAuth('firm_admin'), async (c) => {
       now,
     ])
     await appendAudit(q, tenant.id, now, { actor: actorOf(c), action: 'firm_keys_generated', details: { fingerprint: keyFingerprint(publicKey) } })
-    const n = await updateOwnTenant(q, tenant.id, 'update tenants set firm_public_key = $1 where id = {tenant} and firm_public_key is null', [publicKey])
-    if (!n) fail(409, 'Firm keys are already configured')
+    await q.query('update tenants set firm_public_key = $1 where id = $2', [publicKey, tenant.id])
   })
   return c.json({ ok: true, publicKey }, 201)
 })
@@ -138,6 +149,7 @@ firmRoutes.post('/keys/rotate', requireAuth('firm_admin'), async (c) => {
   if (newPublicKey === oldPublicKey) fail(422, 'The new key must differ from the old one')
   if (!grants.some((g) => g.userId === c.get('auth').userId)) fail(422, 'Include a grant for yourself, or nobody could use the new key')
   await ctx.db.withTenant(tenant.id, async (q) => {
+    if ((await lockedFirmKey(q, tenant.id)) !== oldPublicKey) fail(409, 'The firm key changed while you were rotating. Reload and try again.')
     const current = await q.query<{ id: string }>('select id from vault_shares where superseded_at is null')
     const want = new Set(current.rows.map((r) => r.id))
     if (want.size !== reseals.length || !reseals.every((r) => want.has(r.id))) {
@@ -169,8 +181,14 @@ firmRoutes.post('/keys/rotate', requireAuth('firm_admin'), async (c) => {
       action: 'firm_key_rotated',
       details: { from: keyFingerprint(oldPublicKey), to: keyFingerprint(newPublicKey), sharesResealed: reseals.length, usersGranted: grants.length },
     })
-    const n = await updateOwnTenant(q, tenant.id, 'update tenants set firm_public_key = $1 where id = {tenant} and firm_public_key = $2', [newPublicKey, oldPublicKey])
-    if (!n) fail(409, 'The firm key changed while you were rotating. Reload and try again.')
+    await q.query('update tenants set firm_public_key = $1 where id = $2', [newPublicKey, tenant.id])
+    await notifyFirmUsers(
+      q,
+      tenant.id,
+      c.get('auth').userId,
+      `${tenant.name}: the firm key was rotated`,
+      `${c.get('auth').displayName} rotated the firm key (new fingerprint ${keyFingerprint(newPublicKey)}). Ask an admin to grant you access again. You'll be asked to read out your own key fingerprint.`,
+    )
   })
   return c.json({ ok: true, publicKey: newPublicKey, fingerprint: keyFingerprint(newPublicKey) })
 })
@@ -224,8 +242,8 @@ firmRoutes.post('/staff/:id/grant', requireAuth('firm_admin'), async (c) => {
   const sealed = b64(b.sealedFirmPrivateKey, 'sealedFirmPrivateKey', 300)
   const ctx = c.get('ctx')
   const tenant = c.get('tenant')
-  if (firmPublicKey !== tenant.firm_public_key) fail(409, 'The firm key changed. Reload and try again.')
   await ctx.db.withTenant(tenant.id, async (q) => {
+    if ((await lockedFirmKey(q, tenant.id)) !== firmPublicKey) fail(409, 'The firm key changed. Reload and try again.')
     const u = await currentGrantee(q, id)
     if (!u || u.role === 'owner') fail(404, 'Firm user not found')
     if (u!.deactivated_at) fail(409, 'Reactivate this user first')
@@ -256,6 +274,7 @@ firmRoutes.post('/staff/:id/deactivate', requireAuth('firm_admin'), async (c) =>
     await q.query('update sessions set revoked_at = $1 where user_id = $2 and revoked_at is null', [ctx.sessionClock.now(), id])
     await q.query('delete from firm_key_grants where user_id = $1', [id])
     await appendAudit(q, tenant.id, ctx.clock.now(), { actor: actorOf(c), action: 'staff_deactivated', details: { userId: id, email: u.email } })
+    await notifyFirmUsers(q, tenant.id, c.get('auth').userId, `${tenant.name}: ${u.email} was deactivated`, `${c.get('auth').displayName} deactivated ${u.email}. If this wasn't expected, contact your other admins.`)
   })
   return c.json({ ok: true, rotateRecommended: true })
 })
@@ -288,9 +307,10 @@ firmRoutes.get('/clients', async (c) => {
       created_at: Date
       vault_id: string | null
       packet_issued_at: Date | null
+      last_reviewed_at: Date | null
       last_seen_at: Date | null
     }>(
-      `select u.id, u.email, u.display_name, u.created_at, v.vault_id, v.packet_issued_at,
+      `select u.id, u.email, u.display_name, u.created_at, v.vault_id, v.packet_issued_at, v.last_reviewed_at,
               (select max(last_seen_at) from sessions s where s.user_id = u.id) as last_seen_at
          from users u left join vault_metadata v on v.owner_user_id = u.id
         where u.role = 'owner' order by u.display_name`,
@@ -312,6 +332,7 @@ firmRoutes.get('/clients', async (c) => {
         vaultId: u.vault_id,
         vaultStatus: u.vault_id ? status : null,
         packetIssuedAt: iso(u.packet_issued_at),
+        lastReviewedAt: iso(u.last_reviewed_at),
         lastSeenAt: iso(u.last_seen_at),
         createdAt: iso(u.created_at)!,
       }
@@ -377,6 +398,10 @@ firmRoutes.post('/invites', async (c) => {
   const res = await ctx.db.withTenant(tenant.id, async (q) => {
     const exists = await q.query('select 1 from users where email = $1', [mail])
     if (exists.rows.length) fail(409, 'That person already has an account')
+    if (role !== 'owner') {
+      // Every new firm account is visible to colleagues: a quiet second account is how one person could fake four-eyes approval.
+      await notifyFirmUsers(q, tenant.id, c.get('auth').userId, `${tenant.name}: new ${role === 'firm_admin' ? 'admin' : 'staff'} invited`, `${c.get('auth').displayName} invited ${displayName} <${mail}> as ${role === 'firm_admin' ? 'a firm admin' : 'firm staff'}. If you don't recognise them, tell your other admins.`)
+    }
     return createInvite(ctx, q, tenant, { email: mail, displayName, role, createdBy: c.get('auth').userId, actor: actor(c) })
   })
   return c.json(res, 201)
@@ -606,6 +631,8 @@ firmRoutes.post('/release-cases/:id/approve-share-c', async (c) => {
     if (!rc.share_c_requested_at) fail(409, 'Share C has not been requested')
     if (rc.share_c_approved_at) fail(409, 'Already approved')
     if (rc.share_c_requested_by === c.get('auth').userId) fail(403, 'Four-eyes rule: a different firm user must approve your own escrow request.')
+    const requester = await q.query<{ deactivated_at: Date | null }>('select deactivated_at from users where id = $1', [rc.share_c_requested_by])
+    if (!requester.rows[0] || requester.rows[0].deactivated_at) fail(409, 'The person who requested this has been deactivated. Cancel and, if needed, request again.')
     const now = ctx.clock.now()
     const endsAt = new Date(now.getTime() + COOLING_OFF_DAYS * 86_400_000)
     await q.query('update release_cases set share_c_approved_at = $1, share_c_approved_by = $2, cooling_off_ends_at = $3 where id = $4', [

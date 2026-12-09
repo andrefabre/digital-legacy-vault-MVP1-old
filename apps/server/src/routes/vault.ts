@@ -1,11 +1,12 @@
 import { Hono } from 'hono'
 import { keyFingerprint } from '@vault/crypto-sdk'
-import type { EnvelopeDTO, KdfParamsDTO, VaultDTO, VaultStatus } from '@vault/shared'
+import { addMonths, REVIEW_INTERVALS, type EnvelopeDTO, type KdfParamsDTO, type VaultDTO, type VaultStatus } from '@vault/shared'
 import { appendAudit, listAudit } from '../audit.ts'
 import { linkFor, sendMail } from '../context.ts'
 import type { Q } from '../db.ts'
 import { actorOf, b64, body, envelope, fail, iso, requireAuth, requireFeature, str, uuid, type Env } from '../http.ts'
 import { CASE_SELECT, deriveStatus, toCaseDTO, type CaseRow } from '../release.ts'
+import { lockedFirmKey } from './firm.ts'
 
 export const vaultRoutes = new Hono<Env>()
 vaultRoutes.use('*', requireAuth('owner'))
@@ -37,14 +38,22 @@ vaultRoutes.get('/', async (c) => {
       version: number
       envelope: EnvelopeDTO
       blob_updated_at: Date
+      review_interval_months: number
+      last_reviewed_at: Date | null
+      next_review_at: Date | null
     }>(
-      `select m.mode, m.share_set_id, m.packet_issued_at, k.kdf_salt, k.kdf_params, k.enc_mk_vek,
+      `select m.mode, m.share_set_id, m.packet_issued_at, m.review_interval_months, m.last_reviewed_at, m.next_review_at,
+              k.kdf_salt, k.kdf_params, k.enc_mk_vek,
               b.version, b.envelope, b.updated_at as blob_updated_at
          from vault_metadata m join vault_keys k using (vault_id) join vault_blobs b using (vault_id)
         where m.vault_id = $1`,
       [vaultId],
     )
     const v = r.rows[0]!
+    const pk = await q.query<{ credential_id: string; enc_prf_vek: EnvelopeDTO }>(
+      'select credential_id, enc_prf_vek from webauthn_credentials where user_id = $1 and enc_prf_vek is not null',
+      [userId],
+    )
     return {
       vaultId,
       mode: v.mode,
@@ -52,6 +61,8 @@ vaultRoutes.get('/', async (c) => {
       keys: { kdfSalt: v.kdf_salt, kdfParams: v.kdf_params, encMkVek: v.enc_mk_vek },
       blob: { version: v.version, envelope: v.envelope, updatedAt: iso(v.blob_updated_at)! },
       packet: v.share_set_id && v.packet_issued_at ? { shareSetId: v.share_set_id, issuedAt: iso(v.packet_issued_at)! } : null,
+      review: { intervalMonths: v.review_interval_months, lastReviewedAt: iso(v.last_reviewed_at), nextReviewAt: iso(v.next_review_at) },
+      passkeys: pk.rows.map((p) => ({ credentialId: p.credential_id, encPrfVek: p.enc_prf_vek })),
     }
   })
   return c.json(dto)
@@ -85,6 +96,29 @@ vaultRoutes.put('/blob', async (c) => {
     return r.rows[0]!.version
   })
   return c.json({ version })
+})
+
+/** The owner confirms their vault is up to date; optionally changes how often they're reminded. */
+vaultRoutes.post('/review', async (c) => {
+  const b = await body(c)
+  const interval = b.intervalMonths === undefined ? null : Number(b.intervalMonths)
+  if (interval !== null && !(REVIEW_INTERVALS as readonly number[]).includes(interval)) fail(422, `intervalMonths must be one of ${REVIEW_INTERVALS.join(', ')}`)
+  const ctx = c.get('ctx')
+  const review = await ctx.db.withTenant(c.get('tenant').id, async (q) => {
+    const vaultId = await ownVaultId(q, c.get('auth').userId)
+    const now = ctx.clock.now()
+    const r = await q.query<{ review_interval_months: number; next_review_at: Date }>(
+      `update vault_metadata set review_interval_months = coalesce($1::int, review_interval_months), last_reviewed_at = $2::timestamptz,
+              next_review_at = $2::timestamptz + make_interval(months => coalesce($1::int, review_interval_months)), review_reminder_sent_at = null
+        where vault_id = $3 returning review_interval_months, next_review_at`,
+      [interval, now, vaultId],
+    )
+    if (c.get('features').auditLog) {
+      await appendAudit(q, c.get('tenant').id, now, { actor: actorOf(c), action: 'vault_reviewed', vaultId, details: { intervalMonths: r.rows[0]!.review_interval_months } })
+    }
+    return { intervalMonths: r.rows[0]!.review_interval_months, lastReviewedAt: now.toISOString(), nextReviewAt: iso(r.rows[0]!.next_review_at) }
+  })
+  return c.json({ review })
 })
 
 /** Rotate the offline recovery key: the client rewraps the VEK under a new RK. */
@@ -123,13 +157,15 @@ vaultRoutes.post('/packet', requireFeature('thresholdRelease'), async (c) => {
   const sealedShareB = b64(b.sealedShareB, 'sealedShareB', 1000)
   const sealedShareC = b64(b.sealedShareC, 'sealedShareC', 1000)
   const firmPublicKey = b64(b.firmPublicKey, 'firmPublicKey', 64)
-  if (firmPublicKey !== tenant.firm_public_key) fail(409, `${tenant.name} has changed its firm key. Reload the page and check the new fingerprint before issuing a packet.`)
   const res = await ctx.db.withTenant(tenant.id, async (q) => {
+    // Checked under the tenant row lock, so a packet can't be sealed to a key that a concurrent rotation just retired.
+    if ((await lockedFirmKey(q, tenant.id)) !== firmPublicKey) fail(409, `${tenant.name} has changed its firm key. Reload the page and check the new fingerprint before issuing a packet.`)
     const vaultId = await ownVaultId(q, c.get('auth').userId)
     const now = ctx.clock.now()
     const open = await q.query<CaseRow>('select * from release_cases where vault_id = $1 and cancelled_at is null and completed_at is null', [vaultId])
     if (open.rows.length) fail(409, 'A release case is open for this vault. Cancel it before issuing a new estate packet.')
-    await q.query('update vault_shares set superseded_at = $1 where vault_id = $2 and superseded_at is null', [now, vaultId])
+    // Superseded shares are wiped, not just flagged: an old paper Share A must not meet an old Share B.
+    await q.query(`update vault_shares set superseded_at = $1, sealed_share_b = '', sealed_share_c = '' where vault_id = $2 and superseded_at is null`, [now, vaultId])
     await q.query(
       'insert into vault_shares (vault_id, tenant_id, share_set_id, sealed_share_b, sealed_share_c, firm_public_key, created_at) values ($1,$2,$3,$4,$5,$6,$7)',
       [vaultId, tenant.id, shareSetId, sealedShareB, sealedShareC, firmPublicKey, now],

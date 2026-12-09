@@ -72,6 +72,23 @@ run the practice, and the emails need them for alerts.
 | 11 | Audit chain rewritable by a DB superuser | Design | Open: #14 |
 | 12 | Escrow key on disk, tokens in localStorage, repeated case reopening | Accepted for the prototype | Documented in the architecture doc's "Not yet built" section |
 
+## Security review, round 2 (2026-12-09)
+
+A `security-auditor` pass over the per-user firm keys, four-eyes escrow,
+session expiry and pinning changes (commit `f1581f0`).
+
+| # | Finding | Severity | Status |
+| --- | --- | --- | --- |
+| R2-1 | A compromised server could hand an admin a substituted staff public key during a grant or rotation and receive the firm private key. With Share C it already holds, that opens every vault | High | **Fixed.** Grants need the colleague's key fingerprint, read from *their* screen and typed by the admin (checked in the admin's browser against the key being sealed to). Rotation grants the new key only to the rotating admin; colleagues are re-granted one by one the same way |
+| R2-2 | One admin can create a second firm account and use it to satisfy the four-eyes rule | Medium-High | **Mitigated.** Every new firm account, deactivation and rotation is emailed to all active firm users and logged; the owner alert and cooling-off still apply. Admin-quorum for user management is tracked in #20 |
+| R2-3 | Packet issue and grants checked the firm key outside the transaction (race with rotation) | Medium | **Fixed.** Both read the tenant row `FOR UPDATE` inside the transaction, as rotation does |
+| R2-4 | A bad or malicious rotation request could overwrite every Share B with garbage | Medium | **Partly fixed.** The browser test-opens every reseal and its own grant before posting. Second-admin approval of rotation is tracked in #20 |
+| R2-5 | Superuser helper used inside request transactions to update `tenants` | Low-Med | **Fixed.** Removed. `tenants` has RLS for `app_user` (own row only) and a column grant on `firm_public_key` only. Test added |
+| R2-6 | Cooling-off only paused on a full sign-in, and only when the audit flag was on | Low | **Fixed.** Any authenticated owner request pauses it |
+| R2-7 | A deactivated requester's Share C request could still be approved | Low | **Fixed.** Approval checks the requester is active. Test added |
+| R2-8 | Firm users didn't check that the unlocked firm private key matches the public key | Low | **Fixed.** Fails closed on a mismatched personal key or grant |
+| R2-9 | Superseded shares stayed sealed to a retired firm key | Info | **Fixed.** Superseded share ciphertext is wiped |
+
 Before any real client data is entered, plan an independent penetration test
 and cryptographic design review. The spec suggests funding this through the
 WA Innovation Booster Grant.

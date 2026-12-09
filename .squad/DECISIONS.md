@@ -92,3 +92,15 @@ The Master Key (MK) is derived with Argon2id from the password plus a per-vault 
 **Context:** Prototype schema changes often, and the local DB is disposable demo data.
 **Decision:** A `meta.schema_version` row. If it doesn't match, the server refuses to start and says to run `npm run setup`. Real migrations come with the hosted deployment.
 **Alternatives considered:** A migration tool now (cost with no users to protect).
+
+## 2026-12-09 — Staff keys are trusted only after an in-person fingerprint check
+**Decided by:** security-auditor review (round 2), accepted by architect
+**Context:** Sealing the firm key to a server-supplied staff public key lets a compromised server obtain it, and with Share C open every vault.
+**Decision:** Granting firm-key access requires the admin to type the colleague's key fingerprint, which the colleague reads from their own screen (computed locally). Rotation grants the new key only to the rotating admin; everyone else is re-granted the same way. This mirrors the executor fingerprint check.
+**Alternatives considered:** Admin-signed staff keys (better UX after the first check, but needs a signing-key hierarchy; revisit with #13); trusting server fingerprints (no protection at all).
+
+## 2026-12-09 — Executor guidance is general information, generated client-side
+**Decided by:** architect
+**Context:** #16. Executors need practical next steps, but the platform must not give legal advice or learn what is in the vault.
+**Decision:** Guidance rules live in `@vault/shared` and run in the executor's (or owner's) browser over the decrypted payload. Owner-written claim instructions come first; generic steps name the official channel instead of linking to URLs that go stale. Checklist ticks stay in the browser's localStorage.
+**Alternatives considered:** Server-side guidance (would need plaintext); an LLM assistant (cost, and the payload must not leave the browser).

@@ -14,12 +14,13 @@
     "@electric-sql/pglite": "^0.3.0",
     "@hono/node-server": "^1.13.0",
     "@serenity-kit/opaque": "^1.0.0",
+    "@simplewebauthn/server": "^14.2.0",
     "@vault/crypto-sdk": "*",
     "@vault/shared": "*",
     "hono": "^4.6.0"
   },
   "devDependencies": {
-    "tsx": "^4.19.0",
-    "@vault/client-core": "*"
+    "@vault/client-core": "*",
+    "tsx": "^4.19.0"
   }
 }

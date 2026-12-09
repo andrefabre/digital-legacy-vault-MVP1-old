@@ -43,6 +43,17 @@ export function featuresFor(mode: Mode): Features {
   }
 }
 
+/** How often an owner can choose to be reminded to review their vault. */
+export const REVIEW_INTERVALS = [3, 6, 12] as const
+export type ReviewInterval = (typeof REVIEW_INTERVALS)[number]
+export const DEFAULT_REVIEW_INTERVAL: ReviewInterval = 6
+
+export function addMonths(d: Date, months: number): Date {
+  const x = new Date(d)
+  x.setUTCMonth(x.getUTCMonth() + months)
+  return x
+}
+
 /** Share C failover cooling-off period (spec §2.2). */
 export const COOLING_OFF_DAYS = 14
 

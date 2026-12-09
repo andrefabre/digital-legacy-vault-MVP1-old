@@ -13,6 +13,7 @@ import {
   getConfig,
   issueEstatePacket,
   login,
+  markReviewed,
   ready,
   reconstructAndDecrypt,
   recoverWithRecoveryKey,
@@ -25,6 +26,7 @@ import {
   unlockFirmAccess,
   unlockVault,
   grantFirmKey,
+  myStaffFingerprint,
   rotateFirmKey,
   checkFirmKey,
   issueAndStorePacket,
@@ -169,6 +171,25 @@ describe('PERSONAL_ONLY mode', () => {
     await device1.del(`/api/sessions/${target.id}`)
     await expectStatus(lost.get('/api/vault'), 401)
     await expect(device1.get('/api/vault')).resolves.toBeTruthy()
+  })
+
+  it('reminds the owner to review their vault when it is due, once per period', async () => {
+    expect(vault1.review.intervalMonths).toBe(6)
+    const remindersTo = async () => (await mailbox()).filter((m) => m.to === 'ada@example.com' && /Time to review/.test(m.subject)).length
+    try {
+      await advanceDays(100)
+      expect(await remindersTo()).toBe(0)
+      await advanceDays(90) // past 6 months
+      expect(await remindersTo()).toBe(1)
+      await advanceDays(1)
+      expect(await remindersTo()).toBe(1) // not repeated
+      vault1 = await markReviewed(device1, vault1, 12)
+      expect(vault1.review.intervalMonths).toBe(12)
+      expect(new Date(vault1.review.nextReviewAt!).getTime() - new Date(vault1.review.lastReviewedAt!).getTime()).toBeGreaterThan(360 * 86_400_000)
+      await expectStatus(device1.post('/api/vault/review', { intervalMonths: 7 }), 422)
+    } finally {
+      await resetClock()
+    }
   })
 
   it('hides every law-firm route (404) in PERSONAL_ONLY mode', async () => {
@@ -369,7 +390,15 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     const sol = (await staffList()).find((u) => u.email === 'staff@harbour.test')!
     expect(sol.hasFirmKeyAccess).toBe(false)
     await expectStatus(staff.post(`/api/firm/staff/${sol.userId}/grant`, {}), 403) // only admins grant
-    await grantFirmKey(admin, firm, { userId: sol.userId, publicKey: sol.publicKey! })
+    // Sol reads their fingerprint from their own screen (computed locally, not from the server).
+    const solFp = myStaffFingerprint(await unlockFirmAccess(staff, STAFF_PW, { tenantId, email: 'staff@harbour.test' }))
+    expect(solFp).toBe(sol.publicKeyFingerprint)
+    // A compromised server that swaps in its own key is caught: the fingerprint Sol reads out won't match.
+    const attacker = generateKeyPair()
+    await expectStatus(grantFirmKey(admin, firm, { userId: sol.userId, publicKey: Buffer.from(attacker.publicKey).toString('base64url') }, solFp), 422)
+    await expectStatus(grantFirmKey(admin, firm, { userId: sol.userId, publicKey: sol.publicKey! }, 'AAAA-BBBB-CCCC'), 422)
+    expect((await staffList()).find((u) => u.email === 'staff@harbour.test')!.hasFirmKeyAccess).toBe(false)
+    await grantFirmKey(admin, firm, { userId: sol.userId, publicKey: sol.publicKey! }, solFp.toLowerCase())
     const solAccess = await unlockFirmAccess(staff, STAFF_PW, { tenantId, email: 'staff@harbour.test' })
     expect(Buffer.from(solAccess.firm!.privateKey).equals(Buffer.from(firm.privateKey))).toBe(true)
     // Nothing at rest holds the firm private key in the clear.
@@ -472,7 +501,7 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     await requestAndApproveShareC(rc.id)
 
     const { cases } = await owner.get<{ cases: ReleaseCaseDTO[] }>('/api/vault/release-cases')
-    expect(cases[0]!.status).toBe('cooling_off')
+    expect(cases[0]!.status).toBe('cooling_off_paused') // any owner activity is proof of life
     await owner.post(`/api/vault/release-cases/${rc.id}/cancel`, { reason: 'I am alive' })
 
     await advanceDays(15)
@@ -517,6 +546,26 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     await admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'x', willRef: 'y', deathCertificateSighted: true, willUnrevokedConfirmed: true, executorKeyFingerprint: keyFingerprint(kp.publicKey) })
     await releaseShareB(admin, rc.id, firm)
     await expect(reconstructAndDecrypt(await fetchCase(executor), kp, oldPacket.shareA)).rejects.toThrow(/share set/i)
+    // The superseded share set is wiped, not just flagged.
+    const old = await ctx.db.admin.query<{ sealed_share_b: string; sealed_share_c: string }>('select sealed_share_b, sealed_share_c from vault_shares where vault_id = $1 and superseded_at is not null', [vault.vaultId])
+    expect(old.rows).toEqual([{ sealed_share_b: '', sealed_share_c: '' }])
+  })
+
+  it("an escrow request can't be approved once its requester has been deactivated", async () => {
+    const { code } = await admin.post<{ code: string }>('/api/firm/invites', { email: 'admin2@harbour.test', displayName: 'Ari Admin', role: 'firm_admin' })
+    expect((await mailbox()).some((m) => m.to === 'staff@harbour.test' && /new admin invited/.test(m.subject))).toBe(true) // colleagues are told
+    const admin2 = client(host)
+    await register(admin2, { email: 'admin2@harbour.test', password: 'admin2 password 123', displayName: 'Ari Admin', deviceLabel: 'x', inviteCode: code, createVault: false, kdfParams: TEST_KDF_PARAMS, mode: 'LAW_FIRM_WHITE_LABEL' })
+    const { vault } = await onboardClient('client.twelve@example.com', 'Client Twelve')
+    const { case: rc, caseCode } = await openCase(vault.vaultId, 'eve12@example.com')
+    const kp = generateKeyPair()
+    await claimCase(client(host), caseCode, kp)
+    await admin.post(`/api/firm/release-cases/${rc.id}/verify`, verifyBody(kp, '12'))
+    await admin2.post(`/api/firm/release-cases/${rc.id}/request-share-c`, { reason: 'lost' })
+    const ari = (await staffList()).find((u) => u.email === 'admin2@harbour.test')!
+    await admin.post(`/api/firm/staff/${ari.userId}/deactivate`, {})
+    await expectStatus(staff.post(`/api/firm/release-cases/${rc.id}/approve-share-c`, {}), 409)
+    await admin.post(`/api/firm/release-cases/${rc.id}/cancel`, {})
   })
 
   // --- #10: four-eyes escrow approval and proof-of-life pause -------------------------------
@@ -584,7 +633,7 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     const temp = client(host)
     await register(temp, { email: 'temp@harbour.test', password: 'temp password 123', displayName: 'Tia Temp', deviceLabel: 'x', inviteCode: code, createVault: false, kdfParams: TEST_KDF_PARAMS, mode: 'LAW_FIRM_WHITE_LABEL' })
     let tia = (await staffList()).find((u) => u.email === 'temp@harbour.test')!
-    await grantFirmKey(admin, firm, { userId: tia.userId, publicKey: tia.publicKey! })
+    await grantFirmKey(admin, firm, { userId: tia.userId, publicKey: tia.publicKey! }, tia.publicKeyFingerprint!)
     expect((await unlockFirmAccess(temp, 'temp password 123', { tenantId, email: 'temp@harbour.test' })).firm).not.toBeNull()
 
     await expectStatus(staff.post(`/api/firm/staff/${tia.userId}/deactivate`, {}), 403) // staff can't
@@ -596,7 +645,7 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     tia = (await staffList()).find((u) => u.email === 'temp@harbour.test')!
     expect(tia).toMatchObject({ hasFirmKeyAccess: false })
     expect(tia.deactivatedAt).not.toBeNull()
-    await expectStatus(grantFirmKey(admin, firm, { userId: tia.userId, publicKey: tia.publicKey! }), 409)
+    await expectStatus(grantFirmKey(admin, firm, { userId: tia.userId, publicKey: tia.publicKey! }, tia.publicKeyFingerprint!), 409)
 
     await admin.post(`/api/firm/staff/${tia.userId}/reactivate`, {})
     const back = client(host)
@@ -640,15 +689,23 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     expect(checkFirmKey(vault.payload, await getConfig(owner))?.state).toBe('match')
 
     const oldFirm = firm
-    firm = await rotateFirmKey(admin, oldFirm)
+    const adminAccess = await unlockFirmAccess(admin, ADMIN_PW, { tenantId, email: 'admin@harbour.test' })
+    firm = await rotateFirmKey(admin, adminAccess)
     const cfg = await getConfig(owner)
     expect(cfg.firmPublicKey).not.toBe(Buffer.from(oldFirm.publicKey).toString('base64url'))
     const keys = await admin.get<{ history: { retiredAt: string | null }[] }>('/api/firm/keys')
     expect(keys.history.filter((h) => h.retiredAt === null)).toHaveLength(1)
 
-    // Staff with a grant got the new key; the deactivated user got nothing.
+    // Only the rotating admin holds the new key. Colleagues are re-granted one by one, with the
+    // fingerprint read out in person, so a server can't slip its own key into the rotation.
+    expect((await unlockFirmAccess(staff, STAFF_PW, { tenantId, email: 'staff@harbour.test' })).firm).toBeNull()
+    expect((await staffList()).filter((u) => u.hasFirmKeyAccess).map((u) => u.email)).toEqual(['admin@harbour.test'])
+    expect((await mailbox()).some((m) => m.to === 'staff@harbour.test' && /firm key was rotated/.test(m.subject))).toBe(true)
+    const sol = (await staffList()).find((u) => u.email === 'staff@harbour.test')!
+    await grantFirmKey(admin, firm, { userId: sol.userId, publicKey: sol.publicKey! }, myStaffFingerprint(await unlockFirmAccess(staff, STAFF_PW, { tenantId, email: 'staff@harbour.test' })))
     expect(Buffer.from((await unlockFirmAccess(staff, STAFF_PW, { tenantId, email: 'staff@harbour.test' })).firm!.privateKey).equals(Buffer.from(firm.privateKey))).toBe(true)
-    expect((await staffList()).find((u) => u.email === 'temp@harbour.test')!.hasFirmKeyAccess).toBe(false)
+    // A grant sealed for the old key can't be replayed into the new one.
+    await expectStatus(grantFirmKey(admin, oldFirm, { userId: sol.userId, publicKey: sol.publicKey! }, sol.publicKeyFingerprint!), 409)
 
     // The owner's client notices the change and refuses to seal to it without explicit consent.
     const check = checkFirmKey(vault.payload, cfg)
@@ -706,6 +763,17 @@ describe('tenant isolation (Invariant 5)', () => {
       ctx.db.withTenant(summit, (q) => q.query(`insert into outbox (tenant_id, to_email, subject, body) values ($1,'a@b.c','x','y')`, [harbour])),
     ).rejects.toThrow(/row-level security/)
     await expect(ctx.db.withTenant(summit, (q) => q.query('update audit_log set actor = $1', ['x']))).rejects.toThrow(/permission denied/)
+  })
+
+  it('inside a request, a tenant can only change its own firm key, and nothing else on the tenants row', async () => {
+    const t = (await ctx.db.admin.query<{ id: string; slug: string; firm_public_key: string | null }>('select id, slug, firm_public_key from tenants')).rows
+    const harbour = t.find((x) => x.slug === 'harbour')!
+    const summit = t.find((x) => x.slug === 'summit')!.id
+    const r = await ctx.db.withTenant(summit, (q) => q.query('update tenants set firm_public_key = $1 where id = $2', ['hijack', harbour.id]))
+    expect(r.affectedRows ?? 0).toBe(0) // RLS hides other tenants' rows
+    const after = (await ctx.db.admin.query<{ firm_public_key: string }>('select firm_public_key from tenants where id = $1', [harbour.id])).rows[0]!
+    expect(after.firm_public_key).toBe(harbour.firm_public_key)
+    await expect(ctx.db.withTenant(summit, (q) => q.query(`update tenants set domain = 'evil.example' where id = $1`, [summit]))).rejects.toThrow(/permission denied/)
   })
 
   it('dev tools refuse requests without the dev header (CSRF) or from non-local hosts', async () => {

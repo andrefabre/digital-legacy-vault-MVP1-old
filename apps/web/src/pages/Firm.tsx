@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
-import { grantFirmKey, keyFingerprint, releaseShareB, rotateFirmKey, setupFirmKeys, unlockFirmAccess } from '@vault/client-core'
+import { grantFirmKey, keyFingerprint, myStaffFingerprint, releaseShareB, rotateFirmKey, setupFirmKeys, unlockFirmAccess } from '@vault/client-core'
 import {
   COOLING_OFF_DAYS,
   auditLabel,
@@ -84,15 +84,20 @@ export function FirmAccessBar() {
   const [password, setPassword] = useState('')
   const { busy, error, run } = useAction()
   if (firmAccess) {
-    if (!config!.firmKeysConfigured) return null
+    const mine = (
+      <>
+        Your key fingerprint: <span className="mono" data-testid="my-fingerprint">{myStaffFingerprint(firmAccess)}</span>
+      </>
+    )
+    if (!config!.firmKeysConfigured) return <p className="small muted">{mine}</p>
     return firmAccess.firm ? (
       <p className="small muted" data-testid="firm-access-ok">
-        🔓 Firm key unlocked in this browser for this session.
+        🔓 Firm key unlocked in this browser for this session. {mine}
       </p>
     ) : (
       <Alert kind="warn">
-        <span data-testid="firm-access-pending">You don't have access to the firm key yet.</span> A firm admin needs to grant it (Firm users → Grant access) before you can
-        release shares.
+        <span data-testid="firm-access-pending">You don't have access to the firm key yet.</span> Ask a firm admin to grant it, and read them this fingerprint in person
+        or by phone so they know the key is really yours: <strong>{mine}</strong>
       </Alert>
     )
   }
@@ -156,15 +161,17 @@ function FirmKeySetup() {
 }
 
 function StaffPanel() {
-  const { user, firmAccess } = useSession()
+  const { user, config, firmAccess } = useSession()
   const [staff, setStaff] = useState<StaffDTO[]>([])
   const [notice, setNotice] = useState<string | null>(null)
+  const [granting, setGranting] = useState<StaffDTO | null>(null)
+  const [fp, setFp] = useState('')
   const { busy, error, run } = useAction()
   const isAdmin = user!.role === 'firm_admin'
   const load = useCallback(() => api.get<{ staff: StaffDTO[] }>('/api/firm/staff').then((r) => setStaff(r.staff)), [])
   useEffect(() => {
     load().catch(() => {})
-  }, [load])
+  }, [load, config?.firmPublicKey])
   return (
     <div className="card" data-testid="staff-panel">
       <h2>Firm users</h2>
@@ -208,12 +215,7 @@ function StaffPanel() {
                         className="btn sm"
                         disabled={busy || !firmAccess?.firm}
                         title={firmAccess?.firm ? '' : 'Unlock firm access first'}
-                        onClick={() =>
-                          run(async () => {
-                            await grantFirmKey(api, firmAccess!.firm!, { userId: u.userId, publicKey: u.publicKey! })
-                            await load()
-                          })
-                        }
+                        onClick={() => (setGranting(u), setFp(''))}
                       >
                         Grant access
                       </button>
@@ -246,6 +248,38 @@ function StaffPanel() {
           </tbody>
         </table>
       </div>
+      {granting && (
+        <form
+          className="card"
+          data-testid="grant-form"
+          style={{ marginTop: '1rem' }}
+          onSubmit={(e) => {
+            e.preventDefault()
+            run(async () => {
+              await grantFirmKey(api, firmAccess!.firm!, { userId: granting.userId, publicKey: granting.publicKey! }, fp)
+              setGranting(null)
+              await load()
+            })
+          }}
+        >
+          <h3>Grant firm-key access to {granting.displayName}</h3>
+          <p className="small muted">
+            Ask {granting.displayName} to read the fingerprint shown in <em>their</em> portal, in person or by phone. Don't copy it from this page: checking it is what
+            stops a compromised server from swapping in its own key.
+          </p>
+          <Field label="Their key fingerprint">
+            <input value={fp} onChange={(e) => setFp(e.target.value)} required name="grantFingerprint" className="mono" placeholder="XXXX-XXXX-XXXX" autoComplete="off" />
+          </Field>
+          <div className="row">
+            <button className="btn" disabled={busy}>
+              Confirm &amp; grant
+            </button>
+            <button type="button" className="btn ghost" onClick={() => setGranting(null)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   )
 }
@@ -280,8 +314,8 @@ function FirmKeyPanel() {
       {user!.role === 'firm_admin' && (
         <>
           <p className="small muted">
-            Rotating generates a new key pair in this browser, reseals every client's Share B to it, and grants it only to active firm users. Clients' printed packets
-            keep working. Clients see a notice that the firm key changed.
+            Rotating generates a new key pair in this browser and reseals every client's Share B to it. Only you hold the new key afterwards: re-grant colleagues one by
+            one, confirming their fingerprints. Clients' printed packets keep working, and clients see a notice that the firm key changed.
           </p>
           <button
             className="btn secondary"
@@ -290,10 +324,10 @@ function FirmKeyPanel() {
             onClick={() =>
               run(async () => {
                 if (!confirm('Rotate the firm key now?')) return
-                const firm = await rotateFirmKey(api, firmAccess!.firm!)
+                const firm = await rotateFirmKey(api, firmAccess!)
                 setFirmAccess({ ...firmAccess!, firm })
                 await reloadConfig()
-                setDone(`Rotated. New fingerprint: ${keyFingerprint(firm.publicKey)}.`)
+                setDone(`Rotated. New fingerprint: ${keyFingerprint(firm.publicKey)}. Re-grant colleagues under Firm users.`)
               })
             }
           >
@@ -327,6 +361,7 @@ function ClientsTable({ clients, cases, onChange }: { clients: FirmClientDTO[]; 
               <th>Client</th>
               <th>Vault</th>
               <th>Packet issued</th>
+              <th>Last reviewed</th>
               <th>Last seen</th>
               <th />
             </tr>
@@ -344,6 +379,7 @@ function ClientsTable({ clients, cases, onChange }: { clients: FirmClientDTO[]; 
                     <VaultBadge status={c.vaultStatus} />
                   </td>
                   <td>{fmtDate(c.packetIssuedAt)}</td>
+                  <td>{fmtDate(c.lastReviewedAt)}</td>
                   <td>{fmtDate(c.lastSeenAt, true)}</td>
                   <td>
                     {openCase ? (
@@ -361,7 +397,7 @@ function ClientsTable({ clients, cases, onChange }: { clients: FirmClientDTO[]; 
             })}
             {!clients.length && (
               <tr>
-                <td colSpan={5} className="muted">
+                <td colSpan={6} className="muted">
                   No clients yet. Invite one below.
                 </td>
               </tr>

@@ -261,6 +261,7 @@ export interface ScheduleRow {
   location: string
   details: string
   instructions: string
+  nextStep: string
   estimatedValueAud: string
 }
 
@@ -275,6 +276,7 @@ export function toScheduleRows(assets: Asset[]): ScheduleRow[] {
       location: '',
       details: '',
       instructions: '',
+      nextStep: nextStepFor(a),
       estimatedValueAud: '',
     }
     const details: string[] = []
@@ -296,6 +298,8 @@ export function toScheduleRows(assets: Asset[]): ScheduleRow[] {
   })
 }
 
+import { nextStepFor } from './guidance.ts'
+
 const SCHEDULE_HEADERS: [keyof ScheduleRow, string][] = [
   ['category', 'Category'],
   ['asset', 'Asset'],
@@ -304,6 +308,7 @@ const SCHEDULE_HEADERS: [keyof ScheduleRow, string][] = [
   ['location', 'Physical location'],
   ['details', 'Details'],
   ['instructions', 'Claim instructions'],
+  ['nextStep', 'Suggested next step'],
   ['estimatedValueAud', 'Owner-estimated value (AUD)'],
 ]
 

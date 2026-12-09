@@ -5,6 +5,8 @@ import { FirmKeyChangedError, checkFirmKey, getConfig, issueAndStorePacket, pinF
 import { CATEGORIES, auditLabel, getCategory, type Asset, type AuditEntryDTO, type DeviceSessionDTO, type ReleaseCaseDTO } from '@vault/shared'
 import { AssetForm } from '../components/AssetForm'
 import { RecoveryKit } from '../components/RecoveryKit'
+import { VaultHealth } from '../components/VaultHealth'
+import { ExecutorChecklist } from '../components/ExecutorChecklist'
 import { Schedule } from '../components/Schedule'
 import { Alert, CaseBadge, VaultBadge, fmtDate, useAction } from '../components/ui'
 import { api, useSession } from '../lib/session'
@@ -61,8 +63,14 @@ export function VaultHome() {
           You haven't created your <strong>Estate Recovery Packet</strong> yet. Without it, your executor can't open this vault. <Link to="/vault/packet">Create it →</Link>
         </Alert>
       )}
+      {!editing && payload.assets.length > 0 && <VaultHealth />}
       {editing && <AssetForm initial={editing === 'new' ? undefined : editing} onSave={save} onCancel={() => setEditing(null)} />}
-      {showSchedule && <Schedule payload={payload} firmName={config!.name} deceasedName={payload.owner.displayName} />}
+      {showSchedule && (
+        <>
+          <Schedule payload={payload} firmName={config!.name} deceasedName={payload.owner.displayName} />
+          <ExecutorChecklist payload={payload} />
+        </>
+      )}
 
       <div className="grid grid-3">
         <div className="card">

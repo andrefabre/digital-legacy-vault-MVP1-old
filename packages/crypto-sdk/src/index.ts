@@ -238,6 +238,12 @@ export function generateKeyPair(): KeyPair {
   return { publicKey: kp.publicKey, privateKey: kp.privateKey }
 }
 
+/** True when the private key really belongs to the public key (X25519 base-point multiplication). */
+export function keyPairMatches(kp: KeyPair): boolean {
+  const derived = s().crypto_scalarmult_base(kp.privateKey)
+  return s().memcmp(derived, kp.publicKey)
+}
+
 export function sealToPublicKey(publicKey: Uint8Array | string, message: Uint8Array): string {
   const pk = typeof publicKey === 'string' ? fromB64(publicKey) : publicKey
   return toB64(s().crypto_box_seal(message, pk))

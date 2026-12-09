@@ -26,10 +26,11 @@ const TENANT_TABLES = [
   'outbox',
   'firm_keys',
   'firm_key_grants',
+  'webauthn_credentials',
 ] as const
 
 /** Bump when the schema changes. Prototype policy: no migrations, `npm run setup` rebuilds the local DB. */
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 const SCHEMA = /* sql */ `
 create table if not exists tenants (
@@ -112,8 +113,30 @@ create table if not exists vault_metadata (
   mode text not null,
   share_set_id text,
   packet_issued_at timestamptz,
+  -- Review reminders: cadence and dates only, never what was reviewed.
+  review_interval_months integer not null default 6,
+  last_reviewed_at timestamptz,
+  next_review_at timestamptz,
+  review_reminder_sent_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
+);
+
+-- Passkeys (WebAuthn). For owners, enc_prf_vek is the VEK wrapped under a key derived from the
+-- authenticator's PRF output in the browser; the server never sees the PRF output.
+create table if not exists webauthn_credentials (
+  id uuid primary key default gen_random_uuid(),
+  tenant_id uuid not null references tenants(id),
+  user_id uuid not null references users(id) on delete cascade,
+  credential_id text not null,
+  public_key text not null,
+  counter bigint not null default 0,
+  transports jsonb not null default '[]'::jsonb,
+  label text not null,
+  enc_prf_vek jsonb,
+  created_at timestamptz not null default now(),
+  last_used_at timestamptz,
+  unique (tenant_id, credential_id)
 );
 
 -- Wrapped keys (opaque to the server).
@@ -236,21 +259,6 @@ export interface Db {
   close(): Promise<void>
 }
 
-/**
- * Update the caller's own tenant row (not RLS-scoped, app_user can only read it) inside a
- * withTenant() transaction, so a firm key change commits atomically with its grants and reseals.
- * The tenant id must come from resolveTenant(), never from request input.
- */
-export async function updateOwnTenant(q: Q, tenantId: string, sql: string, params: unknown[]): Promise<number> {
-  await q.exec('reset role')
-  try {
-    const r = await q.query(sql.replace('{tenant}', '$' + (params.length + 1)), [...params, tenantId])
-    return r.affectedRows ?? 0
-  } finally {
-    await q.exec('set local role app_user')
-  }
-}
-
 async function checkSchemaVersion(pg: PGlite) {
   await pg.exec('create table if not exists meta (key text primary key, value text not null)')
   const v = await pg.query<{ value: string }>(`select value from meta where key = 'schema_version'`)
@@ -273,8 +281,18 @@ export async function openDb(dataDir?: string): Promise<Db> {
   await pg.exec(rlsSql())
   // audit_log is append-only for the app role: no UPDATE.
   await pg.exec('revoke update on audit_log from app_user;')
-  // Grants are deleted on deactivation and rotation.
-  await pg.exec('grant delete on firm_key_grants to app_user;')
+  // The tenants row is read by Host with the superuser handle. Inside a request, app_user may only see
+  // and change its own row, and only the firm public key (setup and rotation commit atomically with
+  // their grants and reseals, under a row lock).
+  await pg.exec(`
+    alter table tenants enable row level security;
+    drop policy if exists tenant_self on tenants;
+    create policy tenant_self on tenants
+      using (id = nullif(current_setting('app.tenant_id', true), '')::uuid)
+      with check (id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+    grant update (firm_public_key) on tenants to app_user;`)
+  // Grants are deleted on deactivation and rotation; owners remove passkeys.
+  await pg.exec('grant delete on firm_key_grants, webauthn_credentials to app_user;')
   return {
     pg,
     admin: pg,

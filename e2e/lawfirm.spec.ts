@@ -29,7 +29,7 @@ async function onboardClient(admin: Page, browser: Browser, name: string, email:
     hardwareLocation: 'Ledger in the home safe',
   })
   await addAsset(client, 'digital_ip', `${name} domain`, { assetType: 'domain', identifier: 'example.com.au' })
-  await client.getByRole('link', { name: 'Estate packet' }).click()
+  await client.getByRole('link', { name: 'Estate packet', exact: true }).click()
   await client.getByTestId('issue-packet').click()
   const shareA = (await client.getByTestId('share-a').textContent())!.trim()
   expect(shareA).toMatch(/^DLV1-A-/)
@@ -105,6 +105,7 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
     await registerViaForm(staff, { name: 'Sol Staff', password: 'staff password 123' })
     await expect(staff.getByRole('heading', { name: /firm portal/ })).toBeVisible()
     await expect(staff.getByTestId('firm-access-pending')).toBeVisible()
+    const solFingerprint = (await staff.getByTestId('my-fingerprint').first().textContent())!.trim() // Sol reads this out in person
 
     // The admin grants Sol access to the firm key (sealed to Sol's personal key in the admin's browser).
     await admin.reload()
@@ -112,6 +113,12 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
     await admin.getByRole('button', { name: 'Unlock' }).click()
     const solRow = admin.getByTestId('staff-row').filter({ hasText: 'Sol Staff' })
     await solRow.getByRole('button', { name: 'Grant access' }).click()
+    const grant = admin.getByTestId('grant-form')
+    await grant.locator('input[name=grantFingerprint]').fill('AAAA-BBBB-CCCC') // a wrong (or substituted) key is refused
+    await grant.getByRole('button', { name: /Confirm/ }).click()
+    await expect(admin.getByText(/doesn't match this person's key/)).toBeVisible()
+    await grant.locator('input[name=grantFingerprint]').fill(solFingerprint)
+    await grant.getByRole('button', { name: /Confirm/ }).click()
     await expect(solRow.getByText('Has access')).toBeVisible()
   })
 
@@ -149,6 +156,13 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
     await expect(schedule).toContainText('bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq')
     await expect(executor.getByText(/Share A\+B/)).toBeVisible()
     expect(bodies.join('\n')).not.toContain(shareA) // Share A never leaves the executor's browser
+
+    // Practical next steps for the executor, ticked off locally.
+    const checklist = executor.getByTestId('executor-checklist')
+    await expect(checklist).toContainText('Never type a seed phrase')
+    await expect(checklist).toContainText('example.com.au')
+    await checklist.getByRole('checkbox').first().check()
+    await expect(executor.getByTestId('checklist-progress')).toHaveText(/^1\/\d+ done$/)
 
     const download = executor.waitForEvent('download')
     await executor.getByRole('button', { name: 'Export CSV' }).click()

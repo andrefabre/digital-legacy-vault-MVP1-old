@@ -141,7 +141,8 @@ if (flag('demo')) {
     await register(client('harbour.localhost'), { email: 'staff@harbour.test', password: DEMO_PASSWORD, displayName: 'Sol Staff', deviceLabel: 'Seed script', inviteCode: staffCode, createVault: false, mode: 'LAW_FIRM_WHITE_LABEL' })
     const { staff } = await admin.get<{ staff: StaffDTO[] }>('/api/firm/staff')
     const sol = staff.find((u) => u.email === 'staff@harbour.test')!
-    await grantFirmKey(admin, firmKey, { userId: sol.userId, publicKey: sol.publicKey! })
+    // The seed plays both people, so it reads Sol's fingerprint directly; in real life Sol reads it out.
+    await grantFirmKey(admin, firmKey, { userId: sol.userId, publicKey: sol.publicKey! }, sol.publicKeyFingerprint!)
     const { code: clientCode } = await admin.post<{ code: string }>('/api/firm/invites', { email: 'alice@client.test', displayName: 'Alice Client', role: 'owner' })
     const alice = client('harbour.localhost')
     const reg = await register(alice, { email: 'alice@client.test', password: DEMO_PASSWORD, displayName: 'Alice Client', deviceLabel: 'Seed script', inviteCode: clientCode, createVault: true, mode: 'LAW_FIRM_WHITE_LABEL' })

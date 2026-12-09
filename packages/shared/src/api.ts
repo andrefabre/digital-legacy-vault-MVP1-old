@@ -146,6 +146,28 @@ export interface VaultDTO {
   keys: { kdfSalt: string; kdfParams: KdfParamsDTO; encMkVek: EnvelopeDTO }
   blob: { version: number; envelope: EnvelopeDTO; updatedAt: string }
   packet: { shareSetId: string; issuedAt: string } | null
+  review: VaultReviewDTO
+  /** Passkeys on this account that can unlock the vault locally (VEK wrapped under their PRF output). */
+  passkeys: PasskeyUnlockDTO[]
+}
+
+export interface VaultReviewDTO {
+  intervalMonths: number
+  lastReviewedAt: string | null
+  nextReviewAt: string | null
+}
+
+export interface PasskeyUnlockDTO {
+  credentialId: string
+  encPrfVek: EnvelopeDTO
+}
+
+export interface PasskeyDTO {
+  id: string
+  label: string
+  canUnlockVault: boolean
+  createdAt: string
+  lastUsedAt: string | null
 }
 
 export interface PutBlobReq {
@@ -238,6 +260,7 @@ export interface FirmClientDTO {
   vaultId: string | null
   vaultStatus: VaultStatus | null
   packetIssuedAt: string | null
+  lastReviewedAt: string | null
   lastSeenAt: string | null
   createdAt: string
 }

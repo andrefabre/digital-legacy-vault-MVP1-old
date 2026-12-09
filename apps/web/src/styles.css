@@ -129,3 +129,21 @@ th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; colo
   body { background: #fff; }
   .secret { background: #fff; color: #000; border: 2px solid #000; }
 }
+
+/* Executor checklist */
+.checklist-section { border-top: 1px solid var(--border, #e5e7eb); padding-top: 0.75rem; margin-top: 0.75rem; }
+.checklist-section h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.checklist ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.35rem; }
+.checklist li { line-height: 1.45; }
+.checklist li.warning { color: var(--danger); font-weight: 500; }
+.checklist .done { text-decoration: line-through; opacity: 0.6; }
+.progress-pill { background: var(--ok-bg); color: var(--ok); border-radius: 999px; padding: 0.25rem 0.75rem; font-weight: 600; white-space: nowrap; }
+@media print { .checklist input { display: none; } }
+
+/* Vault health */
+.health.due { border-color: var(--warn); box-shadow: 0 0 0 2px var(--warn-bg); }
+.health-list { list-style: none; padding: 0; margin: 0.5rem 0; display: grid; gap: 0.4rem; }
+.health-list li { display: flex; gap: 0.6rem; align-items: flex-start; }
+.health-list li.ok > span { color: var(--ok); font-weight: 700; }
+.health-list li.todo > span { color: var(--warn); font-weight: 700; }
+.review-row { display: flex; flex-wrap: wrap; gap: 0.75rem; justify-content: space-between; align-items: center; border-top: 1px solid var(--border, #e5e7eb); padding-top: 0.75rem; margin-top: 0.5rem; }

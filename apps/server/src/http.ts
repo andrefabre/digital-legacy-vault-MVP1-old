@@ -4,6 +4,7 @@ import { featuresFor, SESSION_POLICY, type Features, type Mode, type Role, type 
 import type { AppContext } from './context.ts'
 import { sha256b64 } from './context.ts'
 import { isUuid } from './db.ts'
+import { pauseCoolingOffOnOwnerSignIn } from './release.ts'
 
 export interface TenantRow {
   id: string
@@ -100,6 +101,12 @@ export const requireAuth =
         return 'expired' as const
       }
       await q.query('update sessions set last_seen_at = $1 where id = $2', [now, row.session_id])
+      // Proof of life: any request from the owner's own session (not just a fresh sign-in) puts a running
+      // Share C cooling-off on hold. Cheap: it only touches rows when such a case exists.
+      if (row.role === 'owner' && c.get('features').thresholdRelease) {
+        const v = await q.query<{ vault_id: string }>('select vault_id from vault_metadata where owner_user_id = $1', [row.user_id])
+        if (v.rows[0]) await pauseCoolingOffOnOwnerSignIn(ctx, q, tenant, v.rows[0].vault_id, row.email)
+      }
       return row
     })
     if (!result) return c.json({ error: 'Session expired or revoked', code: 'unauthenticated' }, 401)
