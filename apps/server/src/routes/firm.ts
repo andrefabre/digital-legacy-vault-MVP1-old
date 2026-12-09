@@ -5,25 +5,75 @@
  */
 import { Hono } from 'hono'
 import { keyFingerprint, normaliseFingerprint } from '@vault/crypto-sdk'
-import { COOLING_OFF_DAYS, type FirmClientDTO, type InviteDTO, type Role } from '@vault/shared'
+import {
+  COOLING_OFF_DAYS,
+  type EnvelopeDTO,
+  type FirmClientDTO,
+  type FirmKeyHistoryDTO,
+  type InviteDTO,
+  type MyFirmKeyDTO,
+  type Role,
+  type RotationMaterialDTO,
+  type StaffDTO,
+  type StaffKeyDTO,
+} from '@vault/shared'
 import { appendAudit, listAudit, verifyChain } from '../audit.ts'
 import { linkFor, newHumanCode, normaliseCode, sendMail, sha256b64, type AppContext } from '../context.ts'
-import type { Q } from '../db.ts'
-import { b64, body, email, envelope, fail, iso, kdfParams, requireAuth, requireFeature, str, uuid, type Env, type TenantRow } from '../http.ts'
+import { updateOwnTenant, type Q } from '../db.ts'
+import { actorOf, b64, body, email, fail, iso, requireAuth, requireFeature, str, uuid, type Env, type TenantRow } from '../http.ts'
 import { CASE_SELECT, deriveStatus, sweepCoolingOff, toCaseDTO, type CaseRow } from '../release.ts'
 
 export const firmRoutes = new Hono<Env>()
 firmRoutes.use('*', requireFeature('firmPortal'), requireAuth('firm_admin', 'firm_staff'))
 
-const actor = (c: { get(k: 'auth'): { role: Role; email: string } }) => `${c.get('auth').role}:${c.get('auth').email}`
+const actor = actorOf
 
 // ---------------------------------------------------------------------------
-// Firm X25519 key pair (generated in the firm admin's browser)
+// Firm X25519 key pair. Generated in a firm admin's browser; the private key
+// only ever exists on the server sealed to individual firm users' personal keys.
 // ---------------------------------------------------------------------------
+
+async function currentGrantee(q: Q, userId: string) {
+  const r = await q.query<{ key_public: string | null; deactivated_at: Date | null; role: Role }>(
+    'select key_public, deactivated_at, role from users where id = $1',
+    [userId],
+  )
+  return r.rows[0] ?? null
+}
 
 firmRoutes.get('/keys', async (c) => {
   const t = c.get('tenant')
-  return c.json({ publicKey: t.firm_public_key, wrappedPrivateKey: t.firm_private_key_wrapped, kdf: t.firm_key_kdf })
+  const history = await c.get('ctx').db.withTenant(t.id, async (q) => {
+    const r = await q.query<{ public_key: string; created_at: Date; retired_at: Date | null }>(
+      'select public_key, created_at, retired_at from firm_keys order by created_at desc',
+    )
+    return r.rows.map((k): FirmKeyHistoryDTO => ({ fingerprint: keyFingerprint(k.public_key), createdAt: iso(k.created_at)!, retiredAt: iso(k.retired_at) }))
+  })
+  return c.json({ publicKey: t.firm_public_key, fingerprint: t.firm_public_key ? keyFingerprint(t.firm_public_key) : null, history })
+})
+
+/** The caller's own wrapped personal key, and their grant for the current firm key (if any). */
+firmRoutes.get('/me/key', async (c) => {
+  const ctx = c.get('ctx')
+  const tenant = c.get('tenant')
+  const res = await ctx.db.withTenant(tenant.id, async (q): Promise<MyFirmKeyDTO> => {
+    const u = await q.query<{ key_public: string | null; key_wrapped: EnvelopeDTO | null; key_kdf: StaffKeyDTO['kdf'] | null }>(
+      'select key_public, key_wrapped, key_kdf from users where id = $1',
+      [c.get('auth').userId],
+    )
+    const me = u.rows[0]
+    if (!me?.key_public || !me.key_wrapped || !me.key_kdf) return fail(409, 'Your account has no personal key. Ask an admin to re-invite you.')
+    const g = tenant.firm_public_key
+      ? await q.query<{ sealed_private_key: string }>('select sealed_private_key from firm_key_grants where user_id = $1 and firm_public_key = $2', [
+          c.get('auth').userId,
+          tenant.firm_public_key,
+        ])
+      : null
+    const grant = g?.rows[0] ? { firmPublicKey: tenant.firm_public_key!, sealedFirmPrivateKey: g.rows[0].sealed_private_key } : null
+    if (grant) await appendAudit(q, tenant.id, ctx.clock.now(), { actor: actorOf(c), action: 'firm_key_grant_fetched' })
+    return { publicKey: me.key_public, wrappedPrivateKey: me.key_wrapped, kdf: me.key_kdf, grant }
+  })
+  return c.json(res)
 })
 
 firmRoutes.post('/keys', requireAuth('firm_admin'), async (c) => {
@@ -32,19 +82,197 @@ firmRoutes.post('/keys', requireAuth('firm_admin'), async (c) => {
   if (tenant.firm_public_key) fail(409, 'Firm keys are already configured')
   const b = await body(c)
   const publicKey = b64(b.publicKey, 'publicKey', 64)
-  const wrappedPrivateKey = envelope(b.wrappedPrivateKey, 'wrappedPrivateKey', 200)
-  const kdf = (b.kdf ?? {}) as Record<string, unknown>
-  const kdfRecord = { salt: b64(kdf.salt, 'kdf.salt', 64), params: kdfParams(kdf.params, c.get('ctx').allowWeakKdf) }
-  // tenants is not RLS-scoped (it is looked up by Host), so update via the superuser handle, guarded by id.
-  const r = await ctx.db.admin.query(
-    'update tenants set firm_public_key = $1, firm_private_key_wrapped = $2, firm_key_kdf = $3 where id = $4 and firm_public_key is null',
-    [publicKey, JSON.stringify(wrappedPrivateKey), JSON.stringify(kdfRecord), tenant.id],
-  )
-  if (!r.affectedRows) fail(409, 'Firm keys are already configured')
-  await ctx.db.withTenant(tenant.id, (q) =>
-    appendAudit(q, tenant.id, ctx.clock.now(), { actor: actor(c), action: 'firm_keys_generated', details: { publicKey } }),
-  )
+  const sealedForMe = b64(b.sealedFirmPrivateKey, 'sealedFirmPrivateKey', 300)
+  await ctx.db.withTenant(tenant.id, async (q) => {
+    const me = await currentGrantee(q, c.get('auth').userId)
+    if (!me?.key_public) fail(409, 'Your account has no personal key')
+    const now = ctx.clock.now()
+    await q.query('insert into firm_keys (tenant_id, public_key, created_by, created_at) values ($1,$2,$3,$4)', [tenant.id, publicKey, c.get('auth').userId, now])
+    await q.query('insert into firm_key_grants (tenant_id, user_id, firm_public_key, sealed_private_key, granted_by, created_at) values ($1,$2,$3,$4,$2,$5)', [
+      tenant.id,
+      c.get('auth').userId,
+      publicKey,
+      sealedForMe,
+      now,
+    ])
+    await appendAudit(q, tenant.id, now, { actor: actorOf(c), action: 'firm_keys_generated', details: { fingerprint: keyFingerprint(publicKey) } })
+    const n = await updateOwnTenant(q, tenant.id, 'update tenants set firm_public_key = $1 where id = {tenant} and firm_public_key is null', [publicKey])
+    if (!n) fail(409, 'Firm keys are already configured')
+  })
   return c.json({ ok: true, publicKey }, 201)
+})
+
+/** Everything an admin's browser needs to rotate: current Share Bs to reseal, and active staff to re-grant. */
+firmRoutes.get('/keys/rotation', requireAuth('firm_admin'), async (c) => {
+  const tenant = c.get('tenant')
+  if (!tenant.firm_public_key) fail(409, 'Firm keys are not set up yet')
+  const res = await c.get('ctx').db.withTenant(tenant.id, async (q): Promise<RotationMaterialDTO> => {
+    const shares = await q.query<{ id: string; sealed_share_b: string }>('select id, sealed_share_b from vault_shares where superseded_at is null order by created_at')
+    const staff = await q.query<{ id: string; key_public: string }>(
+      `select id, key_public from users where role in ('firm_admin','firm_staff') and deactivated_at is null and key_public is not null`,
+    )
+    return {
+      currentPublicKey: tenant.firm_public_key!,
+      shares: shares.rows.map((r) => ({ id: r.id, sealedShareB: r.sealed_share_b })),
+      staff: staff.rows.map((r) => ({ userId: r.id, publicKey: r.key_public })),
+    }
+  })
+  return c.json(res)
+})
+
+/**
+ * Rotate the firm key. The admin's browser opened every current Share B with the old key, resealed it
+ * to the new key, and sealed the new private key to each active firm user. Deactivated users get
+ * nothing, so a departed employee's copy of the old key stops being useful.
+ */
+firmRoutes.post('/keys/rotate', requireAuth('firm_admin'), async (c) => {
+  const ctx = c.get('ctx')
+  const tenant = c.get('tenant')
+  const b = await body(c)
+  const oldPublicKey = b64(b.oldPublicKey, 'oldPublicKey', 64)
+  const newPublicKey = b64(b.newPublicKey, 'newPublicKey', 64)
+  if (!Array.isArray(b.reseals) || !Array.isArray(b.grants)) return fail(422, 'reseals and grants are required')
+  const reseals = (b.reseals as Record<string, unknown>[]).map((r) => ({ id: uuid(r.id, 'reseal.id'), sealedShareB: b64(r.sealedShareB, 'reseal.sealedShareB', 1000) }))
+  const grants = (b.grants as Record<string, unknown>[]).map((g) => ({ userId: uuid(g.userId, 'grant.userId'), sealed: b64(g.sealedFirmPrivateKey, 'grant.sealedFirmPrivateKey', 300) }))
+  if (oldPublicKey !== tenant.firm_public_key) fail(409, 'The firm key changed while you were rotating. Reload and try again.')
+  if (newPublicKey === oldPublicKey) fail(422, 'The new key must differ from the old one')
+  if (!grants.some((g) => g.userId === c.get('auth').userId)) fail(422, 'Include a grant for yourself, or nobody could use the new key')
+  await ctx.db.withTenant(tenant.id, async (q) => {
+    const current = await q.query<{ id: string }>('select id from vault_shares where superseded_at is null')
+    const want = new Set(current.rows.map((r) => r.id))
+    if (want.size !== reseals.length || !reseals.every((r) => want.has(r.id))) {
+      fail(409, 'Every current Share B must be resealed. A client issued a packet during rotation; reload and try again.')
+    }
+    for (const g of grants) {
+      const u = await currentGrantee(q, g.userId)
+      if (!u || u.deactivated_at || !u.key_public || u.role === 'owner') fail(422, 'Grants can only go to active firm users')
+    }
+    const now = ctx.clock.now()
+    for (const r of reseals) {
+      await q.query('update vault_shares set sealed_share_b = $1, firm_public_key = $2 where id = $3', [r.sealedShareB, newPublicKey, r.id])
+    }
+    await q.query('delete from firm_key_grants where firm_public_key = $1', [oldPublicKey])
+    for (const g of grants) {
+      await q.query('insert into firm_key_grants (tenant_id, user_id, firm_public_key, sealed_private_key, granted_by, created_at) values ($1,$2,$3,$4,$5,$6)', [
+        tenant.id,
+        g.userId,
+        newPublicKey,
+        g.sealed,
+        c.get('auth').userId,
+        now,
+      ])
+    }
+    await q.query('update firm_keys set retired_at = $1 where public_key = $2', [now, oldPublicKey])
+    await q.query('insert into firm_keys (tenant_id, public_key, created_by, created_at) values ($1,$2,$3,$4)', [tenant.id, newPublicKey, c.get('auth').userId, now])
+    await appendAudit(q, tenant.id, now, {
+      actor: actorOf(c),
+      action: 'firm_key_rotated',
+      details: { from: keyFingerprint(oldPublicKey), to: keyFingerprint(newPublicKey), sharesResealed: reseals.length, usersGranted: grants.length },
+    })
+    const n = await updateOwnTenant(q, tenant.id, 'update tenants set firm_public_key = $1 where id = {tenant} and firm_public_key = $2', [newPublicKey, oldPublicKey])
+    if (!n) fail(409, 'The firm key changed while you were rotating. Reload and try again.')
+  })
+  return c.json({ ok: true, publicKey: newPublicKey, fingerprint: keyFingerprint(newPublicKey) })
+})
+
+// ---------------------------------------------------------------------------
+// Firm users: access grants and deactivation
+// ---------------------------------------------------------------------------
+
+firmRoutes.get('/staff', async (c) => {
+  const tenant = c.get('tenant')
+  const staff = await c.get('ctx').db.withTenant(tenant.id, async (q) => {
+    const r = await q.query<{
+      id: string
+      email: string
+      display_name: string
+      role: Role
+      key_public: string | null
+      deactivated_at: Date | null
+      created_at: Date
+      last_seen_at: Date | null
+      has_grant: boolean
+    }>(
+      `select u.id, u.email, u.display_name, u.role, u.key_public, u.deactivated_at, u.created_at,
+              (select max(last_seen_at) from sessions s where s.user_id = u.id) as last_seen_at,
+              exists (select 1 from firm_key_grants g where g.user_id = u.id and g.firm_public_key = $1) as has_grant
+         from users u where u.role in ('firm_admin','firm_staff') order by u.deactivated_at nulls first, u.display_name`,
+      [tenant.firm_public_key ?? ''],
+    )
+    return r.rows.map(
+      (u): StaffDTO => ({
+        userId: u.id,
+        email: u.email,
+        displayName: u.display_name,
+        role: u.role,
+        publicKey: u.key_public,
+        publicKeyFingerprint: u.key_public ? keyFingerprint(u.key_public) : null,
+        hasFirmKeyAccess: u.has_grant,
+        deactivatedAt: iso(u.deactivated_at),
+        lastSeenAt: iso(u.last_seen_at),
+        createdAt: iso(u.created_at)!,
+      }),
+    )
+  })
+  return c.json({ staff })
+})
+
+firmRoutes.post('/staff/:id/grant', requireAuth('firm_admin'), async (c) => {
+  const id = uuid(c.req.param('id'), 'user id')
+  const b = await body(c)
+  const firmPublicKey = b64(b.firmPublicKey, 'firmPublicKey', 64)
+  const sealed = b64(b.sealedFirmPrivateKey, 'sealedFirmPrivateKey', 300)
+  const ctx = c.get('ctx')
+  const tenant = c.get('tenant')
+  if (firmPublicKey !== tenant.firm_public_key) fail(409, 'The firm key changed. Reload and try again.')
+  await ctx.db.withTenant(tenant.id, async (q) => {
+    const u = await currentGrantee(q, id)
+    if (!u || u.role === 'owner') fail(404, 'Firm user not found')
+    if (u!.deactivated_at) fail(409, 'Reactivate this user first')
+    if (!u!.key_public) fail(409, 'This user has no personal key')
+    const now = ctx.clock.now()
+    await q.query(
+      `insert into firm_key_grants (tenant_id, user_id, firm_public_key, sealed_private_key, granted_by, created_at) values ($1,$2,$3,$4,$5,$6)
+       on conflict (user_id, firm_public_key) do update set sealed_private_key = excluded.sealed_private_key, granted_by = excluded.granted_by, created_at = excluded.created_at`,
+      [tenant.id, id, firmPublicKey, sealed, c.get('auth').userId, now],
+    )
+    const who = await q.query<{ email: string }>('select email from users where id = $1', [id])
+    await appendAudit(q, tenant.id, now, { actor: actorOf(c), action: 'firm_key_granted', details: { userId: id, email: who.rows[0]?.email } })
+  })
+  return c.json({ ok: true })
+})
+
+firmRoutes.post('/staff/:id/deactivate', requireAuth('firm_admin'), async (c) => {
+  const id = uuid(c.req.param('id'), 'user id')
+  if (id === c.get('auth').userId) fail(409, "You can't deactivate yourself. Ask another admin.")
+  const ctx = c.get('ctx')
+  const tenant = c.get('tenant')
+  await ctx.db.withTenant(tenant.id, async (q) => {
+    const r = await q.query<{ email: string }>(
+      `update users set deactivated_at = $1 where id = $2 and role in ('firm_admin','firm_staff') and deactivated_at is null returning email`,
+      [ctx.clock.now(), id],
+    )
+    const u = r.rows[0] ?? fail(404, 'Active firm user not found')
+    await q.query('update sessions set revoked_at = $1 where user_id = $2 and revoked_at is null', [ctx.sessionClock.now(), id])
+    await q.query('delete from firm_key_grants where user_id = $1', [id])
+    await appendAudit(q, tenant.id, ctx.clock.now(), { actor: actorOf(c), action: 'staff_deactivated', details: { userId: id, email: u.email } })
+  })
+  return c.json({ ok: true, rotateRecommended: true })
+})
+
+firmRoutes.post('/staff/:id/reactivate', requireAuth('firm_admin'), async (c) => {
+  const id = uuid(c.req.param('id'), 'user id')
+  const ctx = c.get('ctx')
+  const tenant = c.get('tenant')
+  await ctx.db.withTenant(tenant.id, async (q) => {
+    const r = await q.query<{ email: string }>(
+      `update users set deactivated_at = null where id = $1 and role in ('firm_admin','firm_staff') and deactivated_at is not null returning email`,
+      [id],
+    )
+    const u = r.rows[0] ?? fail(404, 'Deactivated firm user not found')
+    await appendAudit(q, tenant.id, ctx.clock.now(), { actor: actorOf(c), action: 'staff_reactivated', details: { userId: id, email: u.email } })
+  })
+  return c.json({ ok: true })
 })
 
 // ---------------------------------------------------------------------------
@@ -227,17 +455,33 @@ firmRoutes.get('/release-cases/:id', async (c) => {
   const res = await ctx.db.withTenant(tenant.id, async (q) => {
     await sweepCoolingOff(ctx, q, tenant.id, tenant.domain)
     const rc = await loadCase(q, id)
-    const s = await q.query<{ sealed_share_b: string; share_set_id: string }>(
-      'select sealed_share_b, share_set_id from vault_shares where vault_id = $1 and superseded_at is null',
-      [rc.vault_id],
-    )
+    const s = await q.query<{ share_set_id: string }>('select share_set_id from vault_shares where vault_id = $1 and superseded_at is null', [rc.vault_id])
     return {
       case: toCaseDTO(rc),
       executorPublicKey: rc.executor_public_key,
-      sealedShareB: s.rows[0]?.sealed_share_b ?? null,
       shareSetId: s.rows[0]?.share_set_id ?? null,
       audit: await listAudit(q, rc.vault_id),
     }
+  })
+  return c.json(res)
+})
+
+/** The sealed Share B, served only once the case is verified, and logged every time. */
+firmRoutes.get('/release-cases/:id/share-b', async (c) => {
+  const id = uuid(c.req.param('id'), 'case id')
+  const ctx = c.get('ctx')
+  const tenant = c.get('tenant')
+  const res = await ctx.db.withTenant(tenant.id, async (q) => {
+    const rc = await loadCase(q, id)
+    if (rc.cancelled_at) fail(409, 'This case was cancelled')
+    if (!rc.verified_at) fail(409, 'Verify the Death Certificate and Will first')
+    const s = await q.query<{ sealed_share_b: string; firm_public_key: string }>(
+      'select sealed_share_b, firm_public_key from vault_shares where vault_id = $1 and superseded_at is null',
+      [rc.vault_id],
+    )
+    const share = s.rows[0] ?? fail(409, 'No estate packet on file for this client')
+    await appendAudit(q, tenant.id, ctx.clock.now(), { actor: actor(c), action: 'sealed_share_b_fetched', vaultId: rc.vault_id, details: { caseId: id } })
+    return { executorPublicKey: rc.executor_public_key, sealedShareB: share.sealed_share_b, firmPublicKey: share.firm_public_key }
   })
   return c.json(res)
 })
@@ -326,20 +570,62 @@ firmRoutes.post('/release-cases/:id/request-share-c', async (c) => {
     if (rc.created_by === c.get('auth').userId) fail(403, 'Separation of duties: the user who opened the case cannot request the escrow share.')
     if (rc.share_c_requested_at) fail(409, 'Share C was already requested')
     const now = ctx.clock.now()
+    await q.query('update release_cases set share_c_requested_at = $1, share_c_requested_by = $2, share_c_reason = $3 where id = $4', [
+      now,
+      c.get('auth').userId,
+      reason,
+      id,
+    ])
+    await appendAudit(q, tenant.id, now, { actor: actor(c), action: 'share_c_requested', vaultId: rc.vault_id, details: { caseId: id, reason } })
+    const others = await q.query<{ email: string }>(
+      `select email from users where role in ('firm_admin','firm_staff') and deactivated_at is null and id <> $1`,
+      [c.get('auth').userId],
+    )
+    for (const o of others.rows) {
+      await sendMail(
+        q,
+        tenant.id,
+        o.email,
+        `Approval needed: escrow share request for ${rc.owner_name}`,
+        `${c.get('auth').displayName} has asked for the platform escrow share (Share C) for ${rc.owner_name} because: ${reason}.\n\nA second firm user must approve before the 14-day cooling-off starts.\n${linkFor(ctx, tenant.domain, `/firm/cases/${id}`)}`,
+      )
+    }
+    return toCaseDTO(await loadCase(q, id))
+  })
+  return c.json({ case: dto })
+})
+
+/** Four-eyes: a different firm user approves the escrow request, which starts the 14-day cooling-off. */
+firmRoutes.post('/release-cases/:id/approve-share-c', async (c) => {
+  const id = uuid(c.req.param('id'), 'case id')
+  const ctx = c.get('ctx')
+  const tenant = c.get('tenant')
+  const dto = await ctx.db.withTenant(tenant.id, async (q) => {
+    const rc = await loadCase(q, id)
+    if (rc.cancelled_at) fail(409, 'This case was cancelled')
+    if (!rc.share_c_requested_at) fail(409, 'Share C has not been requested')
+    if (rc.share_c_approved_at) fail(409, 'Already approved')
+    if (rc.share_c_requested_by === c.get('auth').userId) fail(403, 'Four-eyes rule: a different firm user must approve your own escrow request.')
+    const now = ctx.clock.now()
     const endsAt = new Date(now.getTime() + COOLING_OFF_DAYS * 86_400_000)
-    await q.query('update release_cases set share_c_requested_at = $1, cooling_off_ends_at = $2 where id = $3', [now, endsAt, id])
+    await q.query('update release_cases set share_c_approved_at = $1, share_c_approved_by = $2, cooling_off_ends_at = $3 where id = $4', [
+      now,
+      c.get('auth').userId,
+      endsAt,
+      id,
+    ])
     await appendAudit(q, tenant.id, now, {
       actor: actor(c),
-      action: 'share_c_requested_cooling_off_started',
+      action: 'share_c_approved_cooling_off_started',
       vaultId: rc.vault_id,
-      details: { caseId: id, reason, coolingOffEndsAt: endsAt.toISOString(), days: COOLING_OFF_DAYS },
+      details: { caseId: id, requestedBy: rc.requested_by_email, coolingOffEndsAt: endsAt.toISOString(), days: COOLING_OFF_DAYS },
     })
     await sendMail(
       q,
       tenant.id,
       rc.owner_email!,
       'URGENT: escrow release requested for your vault (14-day cooling-off started)',
-      `${tenant.name} has requested release of the platform escrow share for your vault because: ${reason}.\n\nUnless you object, the share will be released on ${endsAt.toUTCString()}.\nIf you are alive, sign in and cancel now: ${linkFor(ctx, tenant.domain, '/vault')}`,
+      `${tenant.name} has requested release of the platform escrow share for your vault because: ${rc.share_c_reason}.\n\nUnless you object, the share will be released on ${endsAt.toUTCString()}.\nIf you are alive, sign in now: signing in puts the release on hold, and you can cancel it.\n${linkFor(ctx, tenant.domain, '/vault')}`,
     )
     return toCaseDTO(await loadCase(q, id))
   })

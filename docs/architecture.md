@@ -62,7 +62,8 @@ LAW_FIRM_WHITE_LABEL only:
 VEK ──Shamir 2-of-3 GF(2^8)──▶ Share A  → printed packet (never uploaded)
                              ├─ Share B  → sealed to firm X25519 pk         (server)
                              └─ Share C  → sealed to platform escrow pk     (server)
-firm SK ──wrapped under Argon2id(custody passphrase)──▶ (server, tenants row)
+staff password ──Argon2id──▶ staff KEK ──wraps──▶ staff SK          (server, users row)
+firm SK ──sealed to each authorised staff pk──▶ firm_key_grants     (server)
 ```
 
 - **Authentication is separate from encryption.** OPAQUE proves the password
@@ -70,8 +71,19 @@ firm SK ──wrapped under Argon2id(custody passphrase)──▶ (server, tenan
   the MK that unwraps the VEK. Reloading the page keeps the device session
   but locks the vault: the VEK is held only in React state.
 - **AAD binding.** Every envelope's AAD names the vault id and its purpose
-  (`blob`, `vek-mk`, `vek-rk`, `firm-sk`), so ciphertext can't be swapped
-  between vaults or slots.
+  (`blob`, `vek-mk`, `vek-rk`) or the firm user (`staff-sk`), so ciphertext
+  can't be swapped between vaults, users or slots.
+- **Firm users hold the firm key individually.** Each firm user's browser
+  makes a personal X25519 key pair at registration, wrapped under
+  Argon2id(their password). The firm private key is sealed to each authorised
+  user's public key ("grants"). Signing in unlocks it in memory; a reload asks
+  for the password again. Admins grant access per person, deactivation deletes
+  the grant, and **rotation** (admin's browser) reseals every current Share B
+  to a new firm key and re-grants only active users. Printed packets keep
+  working, because Share A never changes.
+- **Firm-key pinning (TOFU).** The owner's encrypted payload stores the firm
+  key fingerprint they accepted. If the server serves a different key, the
+  client warns and won't seal a new Share B to it without explicit consent.
 - **Shares** are encoded as `DLV1-<label>-<base32>` with a share-set id and a
   checksum, so typos and mismatched packets are detected before combining.
   Reissuing a packet creates a new share set, which retires the old Share A.
@@ -80,23 +92,33 @@ firm SK ──wrapped under Argon2id(custody passphrase)──▶ (server, tenan
 
 | Table | Holds | RLS |
 | --- | --- | --- |
-| `tenants` | domain, mode, theme, firm public key, *wrapped* firm private key | No (looked up by Host; read-only to `app_user`) |
-| `users` | email, display name, role, OPAQUE record | ✓ |
-| `sessions` | SHA-256(token), device label, revoked_at | ✓ |
+| `tenants` | domain, mode, theme, current firm public key | No (looked up by Host; read-only to `app_user`) |
+| `users` | email, display name, role, OPAQUE record; firm users: public key, *wrapped* private key, deactivated_at | ✓ |
+| `firm_keys` | firm public key history (created, retired) | ✓ |
+| `firm_key_grants` | firm private key *sealed* to one firm user's public key | ✓ |
+| `sessions` | SHA-256(token), device label, created/last seen, revoked_at | ✓ |
 | `invites` | SHA-256(code), role | ✓ |
 | `vault_metadata` | vault id, owner, mode, share set id, packet issued at | ✓ |
 | `vault_keys` | salt, KDF params, `Enc_MK(VEK)`, `Enc_RK(VEK)`, recovery verifier | ✓ |
 | `vault_blobs` | `Enc_VEK(payload)`, version (optimistic concurrency) | ✓ |
-| `vault_shares` | sealed Share B, sealed Share C, superseded_at | ✓ |
-| `release_cases` | SHA-256(case code), executor pk, verification refs, timestamps, resealed shares | ✓ |
+| `vault_shares` | sealed Share B, sealed Share C, which firm key B is sealed to, superseded_at | ✓ |
+| `release_cases` | SHA-256(case code), executor pk, verification refs, Share C requester/approver, pause, timestamps, resealed shares | ✓ |
 | `audit_log` | hash-chained entries (no UPDATE grant) | ✓ |
 | `outbox` | dev "emails" | ✓ |
 
 Every tenant table has `ENABLE` and `FORCE ROW LEVEL SECURITY` with
 `tenant_id = current_setting('app.tenant_id')`. Request handlers only touch
 data through `db.withTenant()`. The superuser handle is used for migrations,
-Host → tenant lookup, firm-key setup on the `tenants` row, and listing
-tenants for the cooling-off sweeper.
+Host → tenant lookup, and listing tenants for the cooling-off sweeper. Firm
+key setup and rotation update the caller's own `tenants` row inside the same
+`withTenant()` transaction (`db.updateOwnTenant`), so the key, its grants and
+the resealed shares commit together.
+
+**Sessions** expire after an idle and an absolute limit (`SESSION_POLICY`:
+firm users 2 h idle / 12 h absolute, owners 7 days / 30 days). They use a
+separate clock from the dev "+14 days" button, so time-travelling the
+cooling-off doesn't sign everyone out. The local DB carries a schema version;
+after a schema change the server refuses to start until `npm run setup`.
 
 ## 5. Flows
 
@@ -129,10 +151,11 @@ sequenceDiagram
   E->>E: generate ephemeral X25519 key (localStorage)
   E->>S: POST /recover/claim {code, pk}  (first device wins)
   F->>S: verify Death Certificate + Will (attestations, refs) → audit
-  F->>F: unwrap firm SK with custody passphrase; open B; reseal B → executor pk
+  F->>F: password → staff SK → open firm-key grant; GET share-b (audited); open B; reseal B → executor pk
   F->>S: release-share-b {B sealed to executor}
   E->>E: open B, combine with typed Share A → VEK → decrypt blob → schedule (CSV/PDF)
-  Note over F,S: Lost packet: request Share C → 14-day cooling-off, owner emailed and can cancel
+  Note over F,S: Lost packet: admin requests Share C, a second firm user approves → 14-day cooling-off, owner emailed
+  Note over O,S: Owner signs in during cooling-off → release on hold until the owner cancels or lets it continue
   S->>S: after expiry: open C with escrow SK, reseal → executor pk
   E->>E: combine B + C → VEK → decrypt
 ```
@@ -156,8 +179,9 @@ serving the blob to the executor.
 
 - **WebAuthn passkey PRF** as an alternative MK source, and TOTP as a second
   factor.
-- **OIDC/SAML for firm staff** (staff use OPAQUE today). Per-staff wrapping of
-  the firm key instead of a shared custody passphrase.
+- **OIDC/SAML for firm staff** (staff use OPAQUE today).
+- **Signed firm keys** (Ed25519 endorsement of each rotation by the previous
+  key) or a key transparency log (#13). Today clients pin on first use.
 - **Hosted deployment** (managed Postgres with the same SQL, KMS/HSM for the
   escrow key, real email, CSP headers on static hosting).
 - **Merkle tree** over the audit chain with external anchoring. Today it's a

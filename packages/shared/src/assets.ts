@@ -237,6 +237,12 @@ export interface VaultPayload {
    * this already holds the VEK.
    */
   estatePacket?: { shareSetId: string; shareA: string; issuedAt: string; firmKeyFingerprint?: string }
+  /**
+   * LAW_FIRM_WHITE_LABEL: the firm key fingerprint this owner has accepted (trust on first use).
+   * Kept inside the encrypted payload so the server can't quietly change it. If the server later
+   * serves a different firm key, the client warns before sealing anything to it.
+   */
+  pinnedFirmKey?: { fingerprint: string; pinnedAt: string }
 }
 
 export function emptyVault(displayName: string): VaultPayload {

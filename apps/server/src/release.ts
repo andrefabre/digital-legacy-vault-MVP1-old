@@ -4,7 +4,9 @@
  *   awaiting_executor ──executor binds ephemeral key──▶ awaiting_verification
  *   ──firm verifies Death Certificate + Will──▶ verified
  *   ──firm reseals Share B to executor──▶ share_b_released        (standard A+B path)
- *   ──firm requests Share C──▶ cooling_off (14 days, owner alerted, owner can cancel)
+ *   ──firm admin requests Share C──▶ share_c_pending_approval
+ *   ──a second firm user approves──▶ cooling_off (14 days, owner alerted, owner can cancel)
+ *   ──owner signs in──▶ cooling_off_paused (owner cancels, or lets it continue)
  *   ──cooling-off expires──▶ share_c_released                       (failover B+C path)
  *   executor decrypts ──▶ completed        owner/firm cancels ──▶ cancelled
  *
@@ -32,7 +34,12 @@ export interface CaseRow {
   share_b_for_executor: string | null
   share_b_released_at: Date | null
   share_c_requested_at: Date | null
+  share_c_requested_by: string | null
+  share_c_reason: string | null
+  share_c_approved_at: Date | null
+  share_c_approved_by: string | null
   cooling_off_ends_at: Date | null
+  cooling_off_paused_at: Date | null
   share_c_for_executor: string | null
   share_c_released_at: Date | null
   cancelled_at: Date | null
@@ -43,13 +50,18 @@ export interface CaseRow {
   owner_name?: string
   owner_email?: string
   verified_by_email?: string | null
+  requested_by_email?: string | null
+  approved_by_email?: string | null
+  created_by_email?: string | null
 }
 
 export function deriveStatus(r: CaseRow): ReleaseCaseStatus {
   if (r.cancelled_at) return 'cancelled'
   if (r.completed_at) return 'completed'
   if (r.share_c_released_at) return 'share_c_released'
-  if (r.share_c_requested_at) return 'cooling_off'
+  if (r.share_c_requested_at && !r.share_c_approved_at) return 'share_c_pending_approval'
+  if (r.share_c_approved_at && r.cooling_off_paused_at) return 'cooling_off_paused'
+  if (r.share_c_approved_at) return 'cooling_off'
   if (r.share_b_released_at) return 'share_b_released'
   if (r.verified_at) return 'verified'
   if (r.executor_public_key) return 'awaiting_verification'
@@ -59,11 +71,15 @@ export function deriveStatus(r: CaseRow): ReleaseCaseStatus {
 export const isOpen = (r: CaseRow) => !r.cancelled_at
 
 export const CASE_SELECT = /* sql */ `
-  select rc.*, u.display_name as owner_name, u.email as owner_email, vu.email as verified_by_email
+  select rc.*, u.display_name as owner_name, u.email as owner_email, vu.email as verified_by_email,
+         ru.email as requested_by_email, au.email as approved_by_email, cu.email as created_by_email
     from release_cases rc
     join vault_metadata v on v.vault_id = rc.vault_id
     join users u on u.id = v.owner_user_id
-    left join users vu on vu.id = rc.verified_by`
+    left join users vu on vu.id = rc.verified_by
+    left join users ru on ru.id = rc.share_c_requested_by
+    left join users au on au.id = rc.share_c_approved_by
+    left join users cu on cu.id = rc.created_by`
 
 export function toCaseDTO(r: CaseRow): ReleaseCaseDTO {
   return {
@@ -82,12 +98,18 @@ export function toCaseDTO(r: CaseRow): ReleaseCaseDTO {
     verifiedAt: iso(r.verified_at),
     shareBReleasedAt: iso(r.share_b_released_at),
     shareCRequestedAt: iso(r.share_c_requested_at),
+    shareCRequestedBy: r.requested_by_email ?? null,
+    shareCReason: r.share_c_reason,
+    shareCApprovedAt: iso(r.share_c_approved_at),
+    shareCApprovedBy: r.approved_by_email ?? null,
     coolingOffEndsAt: iso(r.cooling_off_ends_at),
+    coolingOffPausedAt: iso(r.cooling_off_paused_at),
     shareCReleasedAt: iso(r.share_c_released_at),
     cancelledAt: iso(r.cancelled_at),
     cancelReason: r.cancel_reason,
     completedAt: iso(r.completed_at),
     createdAt: iso(r.created_at)!,
+    createdBy: r.created_by_email ?? null,
   }
 }
 
@@ -101,7 +123,8 @@ export async function sweepCoolingOff(ctx: AppContext, q: Q, tenantId: string, t
   const now = ctx.clock.now()
   const due = await q.query<CaseRow>(
     `select * from release_cases
-      where share_c_requested_at is not null and share_c_released_at is null
+      where share_c_approved_at is not null and share_c_released_at is null
+        and cooling_off_paused_at is null
         and cancelled_at is null and completed_at is null
         and executor_public_key is not null and cooling_off_ends_at <= $1`,
     [now],
@@ -132,6 +155,45 @@ export async function sweepCoolingOff(ctx: AppContext, q: Q, tenantId: string, t
     )
   }
   return due.rows.length
+}
+
+/**
+ * Proof of life. If the owner signs in while a Share C cooling-off is running, the release is put on
+ * hold: the sweeper skips paused cases. The owner then cancels, or explicitly lets it continue. If a
+ * relative signed in with the owner's password, the firm cancels and opens a new case.
+ */
+export async function pauseCoolingOffOnOwnerSignIn(
+  ctx: AppContext,
+  q: Q,
+  tenant: { id: string; domain: string; name: string },
+  vaultId: string,
+  ownerEmail: string,
+): Promise<number> {
+  const now = ctx.clock.now()
+  const r = await q.query<{ id: string; executor_email: string }>(
+    `update release_cases set cooling_off_paused_at = $1
+      where vault_id = $2 and share_c_approved_at is not null and share_c_released_at is null
+        and cooling_off_paused_at is null and cancelled_at is null and completed_at is null
+      returning id, executor_email`,
+    [now, vaultId],
+  )
+  for (const rc of r.rows) {
+    await appendAudit(q, tenant.id, now, { actor: `owner:${ownerEmail}`, action: 'cooling_off_paused_owner_signed_in', vaultId, details: { caseId: rc.id } })
+    const staff = await q.query<{ email: string }>(`select email from users where role in ('firm_admin','firm_staff') and deactivated_at is null`)
+    for (const s of staff.rows) {
+      await sendMail(
+        q,
+        tenant.id,
+        s.email,
+        'Release on hold: the vault owner signed in',
+        `The owner of a vault with an escrow release in cooling-off has just signed in, so the release is on hold.
+
+Contact the client. If someone else used their password, cancel the case and open a new one.
+${linkFor(ctx, tenant.domain, `/firm/cases/${rc.id}`)}`,
+      )
+    }
+  }
+  return r.rows.length
 }
 
 /** Sweep every tenant (superuser lookup of tenant ids only, then per-tenant RLS transactions). */

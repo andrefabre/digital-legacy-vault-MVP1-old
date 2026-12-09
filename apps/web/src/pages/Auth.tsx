@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
-import { login, recoverWithRecoveryKey, register, unlockVault } from '@vault/client-core'
+import { login, recoverWithRecoveryKey, register, unlockFirmAccess, unlockVault } from '@vault/client-core'
 import { RecoveryKit } from '../components/RecoveryKit'
 import { Alert, Field, useAction } from '../components/ui'
 import { api, deviceLabel, kdfParams, useSession } from '../lib/session'
@@ -74,7 +74,7 @@ function AuthCard({ title, children }: { title: string; children: ReactNode }) {
 }
 
 export function Register() {
-  const { config, setAuthenticated, setVault } = useSession()
+  const { config, setAuthenticated, setVault, setFirmAccess } = useSession()
   const [params] = useSearchParams()
   const navigate = useNavigate()
   const invite = params.get('invite') ?? ''
@@ -94,10 +94,13 @@ export function Register() {
     if (password.length < MIN_PASSWORD) return setError(`Use at least ${MIN_PASSWORD} characters. A short sentence works well.`)
     if (password !== confirm) return setError('Passwords do not match.')
     run(async () => {
-      // The invite decides the role server-side. For firm staff the server ignores the vault, so we always prepare one.
+      // The invite decides the role; register() prepares a vault for clients or a personal key for firm users.
       const out = await register(api, { email, password, displayName: name, deviceLabel: deviceLabel(), inviteCode: inviteCode || undefined, createVault: true, kdfParams, mode: config!.mode })
       setAuthenticated(out.auth.token, out.auth.user)
-      if (out.auth.user.role !== 'owner') return navigate('/firm')
+      if (out.auth.user.role !== 'owner') {
+        setFirmAccess(await unlockFirmAccess(api, password, out.auth.user))
+        return navigate('/firm')
+      }
       setVault(out.vault)
       setRecoveryKey(out.recoveryKey)
     })
@@ -137,7 +140,7 @@ export function Register() {
 }
 
 export function Login() {
-  const { setAuthenticated, setVault } = useSession()
+  const { setAuthenticated, setVault, setFirmAccess } = useSession()
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -150,7 +153,11 @@ export function Login() {
       if (auth.user.role === 'owner') {
         setVault(await unlockVault(api, password))
         navigate('/vault')
-      } else navigate('/firm')
+      } else {
+        // Same password unlocks the firm user's personal key (and through it, their firm-key grant).
+        setFirmAccess(await unlockFirmAccess(api, password, auth.user))
+        navigate('/firm')
+      }
     })
   }
   return (

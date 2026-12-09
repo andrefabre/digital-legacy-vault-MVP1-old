@@ -1,6 +1,6 @@
 import { HTTPException } from 'hono/http-exception'
 import type { Context, MiddlewareHandler } from 'hono'
-import { featuresFor, type Features, type Mode, type Role, type TenantTheme, type EnvelopeDTO, type KdfParamsDTO } from '@vault/shared'
+import { featuresFor, SESSION_POLICY, type Features, type Mode, type Role, type TenantTheme, type KdfParamsDTO, type EnvelopeDTO } from '@vault/shared'
 import type { AppContext } from './context.ts'
 import { sha256b64 } from './context.ts'
 import { isUuid } from './db.ts'
@@ -13,8 +13,6 @@ export interface TenantRow {
   name: string
   theme: TenantTheme
   firm_public_key: string | null
-  firm_private_key_wrapped: EnvelopeDTO | null
-  firm_key_kdf: { salt: string; params: KdfParamsDTO } | null
 }
 
 export interface AuthInfo {
@@ -76,22 +74,44 @@ export const requireAuth =
     if (!token) return c.json({ error: 'Sign in required', code: 'unauthenticated' }, 401)
     const ctx = c.get('ctx')
     const tenant = c.get('tenant')
-    const auth = await ctx.db.withTenant(tenant.id, async (q) => {
-      const r = await q.query<{ session_id: string; user_id: string; role: Role; email: string; display_name: string }>(
-        `select s.id as session_id, u.id as user_id, u.role, u.email, u.display_name
+    const result = await ctx.db.withTenant(tenant.id, async (q) => {
+      const r = await q.query<{
+        session_id: string
+        user_id: string
+        role: Role
+        email: string
+        display_name: string
+        created_at: Date
+        last_seen_at: Date
+      }>(
+        `select s.id as session_id, s.created_at, s.last_seen_at, u.id as user_id, u.role, u.email, u.display_name
            from sessions s join users u on u.id = s.user_id
-          where s.token_hash = $1 and s.revoked_at is null`,
+          where s.token_hash = $1 and s.revoked_at is null and u.deactivated_at is null`,
         [sha256b64(token)],
       )
       const row = r.rows[0]
-      if (row) await q.query('update sessions set last_seen_at = $1 where id = $2', [ctx.clock.now(), row.session_id])
+      if (!row) return null
+      const now = ctx.sessionClock.now()
+      const policy = SESSION_POLICY[row.role]
+      const idle = now.getTime() - new Date(row.last_seen_at).getTime() > policy.idleMinutes * 60_000
+      const tooOld = now.getTime() - new Date(row.created_at).getTime() > policy.absoluteHours * 3_600_000
+      if (idle || tooOld) {
+        await q.query('update sessions set revoked_at = $1 where id = $2', [now, row.session_id])
+        return 'expired' as const
+      }
+      await q.query('update sessions set last_seen_at = $1 where id = $2', [now, row.session_id])
       return row
     })
-    if (!auth) return c.json({ error: 'Session expired or revoked', code: 'unauthenticated' }, 401)
+    if (!result) return c.json({ error: 'Session expired or revoked', code: 'unauthenticated' }, 401)
+    if (result === 'expired') return c.json({ error: 'Your session timed out. Sign in again.', code: 'session_expired' }, 401)
+    const auth = result
     if (roles.length && !roles.includes(auth.role)) return c.json({ error: 'Not permitted for your role', code: 'forbidden' }, 403)
     c.set('auth', { userId: auth.user_id, sessionId: auth.session_id, role: auth.role, email: auth.email, displayName: auth.display_name })
     await next()
   }
+
+/** `role:email` audit actor for the signed-in user. */
+export const actorOf = (c: C) => `${c.get('auth').role}:${c.get('auth').email}`
 
 // ---------------------------------------------------------------------------
 // Simple in-memory rate limiting for unauthenticated, guessable endpoints

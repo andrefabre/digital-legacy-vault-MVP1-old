@@ -59,6 +59,48 @@ export interface RegisterFinishReq {
   inviteCode?: string
   /** Required for vault owners; omitted for firm staff. */
   vault?: NewVaultDTO
+  /** Required for firm staff and admins: their personal key pair, private half wrapped under their password. */
+  staffKey?: StaffKeyDTO
+}
+
+/** A firm user's personal X25519 key. The private half is wrapped client-side under Argon2id(password). */
+export interface StaffKeyDTO {
+  publicKey: string
+  wrappedPrivateKey: EnvelopeDTO
+  kdf: { salt: string; params: KdfParamsDTO }
+}
+
+/** GET /api/firm/me/key: the caller's own wrapped key, plus the firm private key sealed to it (if granted). */
+export interface MyFirmKeyDTO extends StaffKeyDTO {
+  grant: { firmPublicKey: string; sealedFirmPrivateKey: string } | null
+}
+
+export interface StaffDTO {
+  userId: string
+  email: string
+  displayName: string
+  role: Role
+  /** The user's personal public key, which the firm key is sealed to. */
+  publicKey: string | null
+  publicKeyFingerprint: string | null
+  /** True when this user holds a grant for the current firm key. */
+  hasFirmKeyAccess: boolean
+  deactivatedAt: string | null
+  lastSeenAt: string | null
+  createdAt: string
+}
+
+export interface FirmKeyHistoryDTO {
+  fingerprint: string
+  createdAt: string
+  retiredAt: string | null
+}
+
+/** GET /api/firm/keys/rotation: everything an admin's browser needs to rotate the firm key. */
+export interface RotationMaterialDTO {
+  currentPublicKey: string
+  shares: { id: string; sealedShareB: string }[]
+  staff: { userId: string; publicKey: string }[]
 }
 
 export interface LoginStartReq {
@@ -132,7 +174,9 @@ export type ReleaseCaseStatus =
   | 'awaiting_verification'
   | 'verified'
   | 'share_b_released'
+  | 'share_c_pending_approval'
   | 'cooling_off'
+  | 'cooling_off_paused'
   | 'share_c_released'
   | 'cancelled'
   | 'completed'
@@ -154,12 +198,20 @@ export interface ReleaseCaseDTO {
   verifiedAt: string | null
   shareBReleasedAt: string | null
   shareCRequestedAt: string | null
+  shareCRequestedBy: string | null
+  shareCReason: string | null
+  /** Four-eyes: a second firm user must approve the escrow request before the cooling-off starts. */
+  shareCApprovedAt: string | null
+  shareCApprovedBy: string | null
   coolingOffEndsAt: string | null
+  /** Set when the owner signed in during the cooling-off: the release is on hold until they decide. */
+  coolingOffPausedAt: string | null
   shareCReleasedAt: string | null
   cancelledAt: string | null
   cancelReason: string | null
   completedAt: string | null
   createdAt: string
+  createdBy: string | null
 }
 
 export interface ExecutorCaseView {

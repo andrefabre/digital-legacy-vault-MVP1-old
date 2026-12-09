@@ -29,6 +29,7 @@ export function Layout() {
               <>
                 <NavLink to="/vault" end>My vault</NavLink>
                 {firm && <NavLink to="/vault/packet">Estate packet</NavLink>}
+                {config?.features.auditLog && <NavLink to="/vault/activity">Activity</NavLink>}
                 <NavLink to="/vault/security">Devices &amp; recovery</NavLink>
               </>
             )}

@@ -14,6 +14,7 @@ import {
   ready,
   refreshVault,
   saveVault,
+  type FirmAccess,
   type KdfParams,
   type UnlockedVault,
 } from '@vault/client-core'
@@ -38,6 +39,9 @@ interface SessionState {
   configError: string | null
   user: SessionUser | null
   vault: UnlockedVault | null
+  /** Firm users: personal key and (if granted) the firm key, unlocked with their password. Memory only. */
+  firmAccess: FirmAccess | null
+  setFirmAccess(a: FirmAccess | null): void
   booting: boolean
   setAuthenticated(token: string, user: SessionUser): void
   setVault(v: UnlockedVault | null): void
@@ -55,6 +59,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [configError, setConfigError] = useState<string | null>(null)
   const [user, setUser] = useState<SessionUser | null>(null)
   const [vault, setVault] = useState<UnlockedVault | null>(null)
+  const [firmAccess, setFirmAccess] = useState<FirmAccess | null>(null)
   const [booting, setBooting] = useState(true)
 
   const clearLocal = useCallback(() => {
@@ -63,6 +68,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setUser(null)
     setVault((v) => {
       v?.vek.fill(0)
+      return null
+    })
+    setFirmAccess((a) => {
+      a?.personal.privateKey.fill(0)
+      a?.firm?.privateKey.fill(0)
       return null
     })
   }, [])
@@ -99,6 +109,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       configError,
       user,
       vault,
+      firmAccess,
+      setFirmAccess,
       booting,
       setAuthenticated(token, u) {
         api.token = token
@@ -131,7 +143,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         clearLocal()
       },
     }),
-    [config, configError, user, vault, booting, clearLocal],
+    [config, configError, user, vault, firmAccess, booting, clearLocal],
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

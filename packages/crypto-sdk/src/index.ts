@@ -184,7 +184,8 @@ export const aad = {
   blob: (vaultId: string) => `dlv:v1:${vaultId}:blob`,
   vekUnderMk: (vaultId: string) => `dlv:v1:${vaultId}:vek-mk`,
   vekUnderRk: (vaultId: string) => `dlv:v1:${vaultId}:vek-rk`,
-  firmPrivateKey: (tenantId: string) => `dlv:v1:${tenantId}:firm-sk`,
+  /** A firm user's personal private key, wrapped under Argon2id(their password). */
+  staffPrivateKey: (tenantId: string, email: string) => `dlv:v1:${tenantId}:${email}:staff-sk`,
 }
 
 // ---------------------------------------------------------------------------

@@ -68,3 +68,27 @@ The Master Key (MK) is derived with Argon2id from the password plus a per-vault 
 - Dev tools are opt-in and guarded by a header plus a local-host check.
 - Argon2id params are bounded to 64–256 MiB with at least 2 passes.
 **Alternatives considered:** a full two-approver workflow and signed firm keys. They are deferred to #10 and #13 because they need more UI and key-management work than this prototype round allows.
+
+## 2026-12-09 — Firm key held per user, not behind a shared passphrase
+**Decided by:** architect (owner asked for "credible" security first)
+**Context:** #11. A shared custody passphrase can't be revoked from one person, and rotating it means telling everyone the new one.
+**Decision:** Each firm user gets a personal X25519 key pair at registration, with the private half wrapped under Argon2id(their password), the same model as an owner's MK. The firm private key is sealed to each authorised user's public key (`firm_key_grants`). Admins grant per person; deactivation revokes sessions and deletes the grant; rotation happens in an admin's browser (reseal every current Share B, grant only active users). `register/start` now returns the invite's role so the browser knows whether to make a vault or a staff key.
+**Alternatives considered:** Using the OPAQUE export key as the wrapping key (couples the key hierarchy to the auth library, same as the owner MK decision); keeping the custody passphrase alongside grants (two mechanisms to explain to firms, and the shared secret was the problem).
+
+## 2026-12-09 — Four-eyes escrow release, and owner sign-in pauses it
+**Decided by:** architect
+**Context:** #10.
+**Decision:** A firm admin who didn't open the case requests Share C; any *other* active firm user approves, which starts the 14-day cooling-off. The case opener may approve, so a two-person firm can still use the failover path. If the owner signs in during the cooling-off, the case is paused (the sweeper skips it); only the owner can resume, and the firm can cancel and reopen.
+**Alternatives considered:** Approver must also differ from the opener (needs three people, too strict for small firms); auto-cancel on owner sign-in (a relative using the owner's password would kill a legitimate release with no way back).
+
+## 2026-12-09 — Session expiry uses its own clock
+**Decided by:** architect
+**Context:** #11 adds idle and absolute session limits. The dev clock jumps 14 days to demo the cooling-off.
+**Decision:** `ctx.sessionClock` drives session expiry and is separate from the estate `ctx.clock`. The dev "+14 days" button doesn't sign people out; tests advance the session clock directly.
+**Alternatives considered:** One clock (demoing the failover path would sign out every window mid-demo).
+
+## 2026-12-09 — Local DB schema version instead of migrations
+**Decided by:** architect
+**Context:** Prototype schema changes often, and the local DB is disposable demo data.
+**Decision:** A `meta.schema_version` row. If it doesn't match, the server refuses to start and says to run `npm run setup`. Real migrations come with the hosted deployment.
+**Alternatives considered:** A migration tool now (cost with no users to protect).

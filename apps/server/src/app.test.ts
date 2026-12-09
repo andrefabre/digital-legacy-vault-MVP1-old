@@ -22,12 +22,18 @@ import {
   rotateRecoveryKey,
   saveVault,
   setupFirmKeys,
-  unlockFirmKeys,
+  unlockFirmAccess,
   unlockVault,
+  grantFirmKey,
+  rotateFirmKey,
+  checkFirmKey,
+  issueAndStorePacket,
+  FirmKeyChangedError,
+  type KeyPair,
   type UnlockedVault,
 } from '@vault/client-core'
-import type { Asset, AuditVerifyDTO, DevMail, ReleaseCaseDTO, VaultPayload } from '@vault/shared'
-import { keyFingerprint } from '@vault/crypto-sdk'
+import type { Asset, AuditEntryDTO, AuditVerifyDTO, DevMail, ReleaseCaseDTO, StaffDTO, VaultPayload } from '@vault/shared'
+import { generateRecoveryKey, keyFingerprint } from '@vault/crypto-sdk'
 import { createApp, type App } from './app.ts'
 import { createContext, type AppContext } from './context.ts'
 import { onboardFirm, PERSONAL_TENANT, upsertTenant } from './tenants.ts'
@@ -229,7 +235,29 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
   let admin: Api
   let staff: Api
   let tenantId: string
-  const CUSTODY = 'firm custody passphrase 2026'
+  /** The firm key as unlocked in the admin's browser. */
+  let firm: KeyPair
+  const ADMIN_PW = 'admin password 123'
+  const STAFF_PW = 'staff password 123'
+
+  const verifyBody = (kp: KeyPair, ref = 'x') => ({
+    deathCertificateRef: `DC-${ref}`,
+    willRef: `W-${ref}`,
+    deathCertificateSighted: true,
+    willUnrevokedConfirmed: true,
+    executorKeyFingerprint: keyFingerprint(kp.publicKey),
+  })
+
+  /** Admin requests the escrow share; staff (a second person) approves, which starts the cooling-off. */
+  async function requestAndApproveShareC(caseId: string, reason?: string) {
+    const req = await admin.post<{ case: ReleaseCaseDTO }>(`/api/firm/release-cases/${caseId}/request-share-c`, reason ? { reason } : {})
+    expect(req.case.status).toBe('share_c_pending_approval')
+    return (await staff.post<{ case: ReleaseCaseDTO }>(`/api/firm/release-cases/${caseId}/approve-share-c`, {})).case
+  }
+
+  async function staffList() {
+    return (await admin.get<{ staff: StaffDTO[] }>('/api/firm/staff')).staff
+  }
 
   async function onboardClient(email: string, name: string) {
     const { code } = await admin.post<{ code: string }>('/api/firm/invites', { email, displayName: name, role: 'owner' })
@@ -271,17 +299,18 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     tenantId = cfg.tenantId
     await register(admin, {
       email: 'admin@harbour.test',
-      password: 'admin password 123',
+      password: ADMIN_PW,
       displayName: 'Harbour Admin',
       deviceLabel: 'Office PC',
       inviteCode: invites.harbour,
       createVault: false,
+      kdfParams: TEST_KDF_PARAMS,
       mode: 'LAW_FIRM_WHITE_LABEL',
     })
-    await setupFirmKeys(admin, tenantId, CUSTODY, TEST_KDF_PARAMS)
+    firm = await setupFirmKeys(admin, await unlockFirmAccess(admin, ADMIN_PW, { tenantId, email: 'admin@harbour.test' }))
     const { code } = await admin.post<{ code: string }>('/api/firm/invites', { email: 'staff@harbour.test', displayName: 'Sol Staff', role: 'firm_staff' })
     staff = client(host)
-    await register(staff, { email: 'staff@harbour.test', password: 'staff password 123', displayName: 'Sol Staff', deviceLabel: 'x', inviteCode: code, createVault: false, mode: 'LAW_FIRM_WHITE_LABEL' })
+    await register(staff, { email: 'staff@harbour.test', password: STAFF_PW, displayName: 'Sol Staff', deviceLabel: 'x', inviteCode: code, createVault: false, kdfParams: TEST_KDF_PARAMS, mode: 'LAW_FIRM_WHITE_LABEL' })
   })
 
   it('separation of duties: the case opener cannot verify, and staff cannot request the escrow share', async () => {
@@ -303,8 +332,8 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     const kp = generateKeyPair()
     await claimCase(executor, caseCode, kp)
     await admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'x', willRef: 'y', deathCertificateSighted: true, willUnrevokedConfirmed: true, executorKeyFingerprint: keyFingerprint(kp.publicKey) })
-    await releaseShareB(admin, rc.id, await unlockFirmKeys(admin, tenantId, CUSTODY))
-    await admin.post(`/api/firm/release-cases/${rc.id}/request-share-c`, {})
+    await releaseShareB(admin, rc.id, firm)
+    await requestAndApproveShareC(rc.id)
     await executor.post('/api/recover/case/events', { event: 'vault_decrypted' })
     expect((await fetchCase(executor)).status).toBe('cooling_off')
     await owner.post(`/api/vault/release-cases/${rc.id}/cancel`, { reason: 'alive' })
@@ -332,8 +361,20 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     await expectStatus(admin.get('/api/vault'), 403)
   })
 
-  it('wrong custody passphrase cannot unlock the firm key', async () => {
-    await expectStatus(unlockFirmKeys(admin, tenantId, 'not the passphrase'), 401)
+  it('the firm key is per user: a wrong password cannot unlock it, and new staff have no access until granted', async () => {
+    await expectStatus(unlockFirmAccess(admin, 'not the password', { tenantId, email: 'admin@harbour.test' }), 401)
+    const mine = await unlockFirmAccess(admin, ADMIN_PW, { tenantId, email: 'admin@harbour.test' })
+    expect(mine.firm && Buffer.from(mine.firm.privateKey).equals(Buffer.from(firm.privateKey))).toBe(true)
+    expect((await unlockFirmAccess(staff, STAFF_PW, { tenantId, email: 'staff@harbour.test' })).firm).toBeNull()
+    const sol = (await staffList()).find((u) => u.email === 'staff@harbour.test')!
+    expect(sol.hasFirmKeyAccess).toBe(false)
+    await expectStatus(staff.post(`/api/firm/staff/${sol.userId}/grant`, {}), 403) // only admins grant
+    await grantFirmKey(admin, firm, { userId: sol.userId, publicKey: sol.publicKey! })
+    const solAccess = await unlockFirmAccess(staff, STAFF_PW, { tenantId, email: 'staff@harbour.test' })
+    expect(Buffer.from(solAccess.firm!.privateKey).equals(Buffer.from(firm.privateKey))).toBe(true)
+    // Nothing at rest holds the firm private key in the clear.
+    const dump = JSON.stringify((await ctx.db.admin.query('select * from firm_key_grants')).rows) + JSON.stringify((await ctx.db.admin.query('select * from users')).rows)
+    expect(dump).not.toContain(Buffer.from(firm.privateKey).toString('base64url'))
   })
 
   it('standard path: Share A (packet) + Share B (firm) reconstruct locally after verification', async () => {
@@ -353,7 +394,7 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     expect(view.vault).toBeNull() // nothing served before a share is released
     await expectStatus(claimCase(client(host), caseCode, generateKeyPair()), 409) // bound to the first device
 
-    const firmKeys = await unlockFirmKeys(admin, tenantId, CUSTODY)
+    const firmKeys = firm
     await expectStatus(releaseShareB(admin, rc.id, firmKeys), 409) // must verify first
     await expectStatus(admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'DC-1', willRef: 'W-1' }), 422)
     await admin.post(`/api/firm/release-cases/${rc.id}/verify`, {
@@ -385,7 +426,9 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
       'estate_packet_issued',
       'release_case_opened',
       'executor_device_bound',
+      'executor_claim_conflict',
       'death_certificate_and_will_verified',
+      'sealed_share_b_fetched',
       'share_b_released_to_executor',
       'executor_vault_decrypted',
     ])
@@ -399,9 +442,9 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     const kp = generateKeyPair()
     await claimCase(executor, caseCode, kp)
     await admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'DC-2', willRef: 'W-2', deathCertificateSighted: true, willUnrevokedConfirmed: true, executorKeyFingerprint: keyFingerprint(kp.publicKey) })
-    await releaseShareB(admin, rc.id, await unlockFirmKeys(admin, tenantId, CUSTODY))
-    const req = await admin.post<{ case: ReleaseCaseDTO }>(`/api/firm/release-cases/${rc.id}/request-share-c`, { reason: 'Packet lost in house fire' })
-    expect(req.case.status).toBe('cooling_off')
+    await releaseShareB(admin, rc.id, firm)
+    const approved = await requestAndApproveShareC(rc.id, 'Packet lost in house fire')
+    expect(approved.status).toBe('cooling_off')
     expect((await mailbox()).some((m) => m.to === 'client.two@example.com' && /cooling-off/i.test(m.subject))).toBe(true)
 
     await advanceDays(13)
@@ -426,7 +469,7 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     const kp = generateKeyPair()
     await claimCase(executor, caseCode, kp)
     await admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'forged', willRef: 'forged', deathCertificateSighted: true, willUnrevokedConfirmed: true, executorKeyFingerprint: keyFingerprint(kp.publicKey) })
-    await admin.post(`/api/firm/release-cases/${rc.id}/request-share-c`, {})
+    await requestAndApproveShareC(rc.id)
 
     const { cases } = await owner.get<{ cases: ReleaseCaseDTO[] }>('/api/vault/release-cases')
     expect(cases[0]!.status).toBe('cooling_off')
@@ -472,8 +515,157 @@ describe('LAW_FIRM_WHITE_LABEL mode', () => {
     const kp = generateKeyPair()
     await claimCase(executor, caseCode, kp)
     await admin.post(`/api/firm/release-cases/${rc.id}/verify`, { deathCertificateRef: 'x', willRef: 'y', deathCertificateSighted: true, willUnrevokedConfirmed: true, executorKeyFingerprint: keyFingerprint(kp.publicKey) })
-    await releaseShareB(admin, rc.id, await unlockFirmKeys(admin, tenantId, CUSTODY))
+    await releaseShareB(admin, rc.id, firm)
     await expect(reconstructAndDecrypt(await fetchCase(executor), kp, oldPacket.shareA)).rejects.toThrow(/share set/i)
+  })
+
+  // --- #10: four-eyes escrow approval and proof-of-life pause -------------------------------
+
+  it('Share C needs a second firm user to approve, and an owner signing in pauses the cooling-off', async () => {
+    const { vault } = await onboardClient('client.eight@example.com', 'Client Eight')
+    const { case: rc, caseCode } = await openCase(vault.vaultId, 'eve8@example.com')
+    const executor = client(host)
+    const kp = generateKeyPair()
+    await claimCase(executor, caseCode, kp)
+    await admin.post(`/api/firm/release-cases/${rc.id}/verify`, verifyBody(kp, '8'))
+    await releaseShareB(admin, rc.id, firm)
+    await admin.post(`/api/firm/release-cases/${rc.id}/request-share-c`, { reason: 'Packet lost' })
+    await expectStatus(admin.post(`/api/firm/release-cases/${rc.id}/approve-share-c`, {}), 403) // can't approve your own request
+    expect((await mailbox()).some((m) => m.to === 'staff@harbour.test' && /Approval needed/.test(m.subject))).toBe(true)
+    await advanceDays(15) // nothing is released while approval is pending
+    expect((await fetchCase(executor)).shareCForExecutor).toBeNull()
+    await resetClock()
+
+    const approved = (await staff.post<{ case: ReleaseCaseDTO }>(`/api/firm/release-cases/${rc.id}/approve-share-c`, {})).case
+    expect(approved).toMatchObject({ status: 'cooling_off', shareCRequestedBy: 'admin@harbour.test', shareCApprovedBy: 'staff@harbour.test' })
+
+    // The owner signs in: proof of life, so the release goes on hold and the firm is told.
+    const owner = client(host)
+    await login(owner, 'client.eight@example.com', 'Client Eight password!', 'Phone')
+    expect((await admin.get<{ case: ReleaseCaseDTO }>(`/api/firm/release-cases/${rc.id}`)).case.status).toBe('cooling_off_paused')
+    expect((await mailbox()).some((m) => m.to === 'admin@harbour.test' && /on hold/.test(m.subject))).toBe(true)
+    await advanceDays(15)
+    expect((await fetchCase(executor)).shareCForExecutor).toBeNull()
+
+    // The owner chooses to let it continue; the (already elapsed) cooling-off then releases on the next sweep.
+    await owner.post(`/api/vault/release-cases/${rc.id}/resume`, {})
+    await advanceDays(0.01)
+    const view = await fetchCase(executor)
+    expect(view.status).toBe('share_c_released')
+    expect((await reconstructAndDecrypt(view, kp)).path).toBe('B+C')
+    await resetClock()
+  })
+
+  // --- #11: session expiry and staff deactivation -----------------------------------------
+
+  it('sessions expire after the idle limit (2h for firm users) and the absolute limit (30 days for owners)', async () => {
+    const s2 = client(host)
+    await login(s2, 'staff@harbour.test', STAFF_PW, 'Shared PC')
+    const { api: owner } = await onboardClient('client.nine@example.com', 'Client Nine')
+    try {
+      ctx.sessionClock.advance(121 * 60_000)
+      const err = (await s2.get('/api/firm/clients').catch((e: unknown) => e)) as ApiError
+      expect(err).toBeInstanceOf(ApiError)
+      expect(err.code).toBe('session_expired')
+      await owner.get('/api/vault') // owners have a 7-day idle window
+      for (let i = 0; i < 4; i++) {
+        ctx.sessionClock.advance(6 * 86_400_000)
+        await owner.get('/api/vault') // regular use keeps it alive, but...
+      }
+      ctx.sessionClock.advance(6.9 * 86_400_000)
+      await expectStatus(owner.get('/api/vault'), 401) // ...31 days after sign-in it's over
+    } finally {
+      ctx.sessionClock.reset()
+    }
+  })
+
+  it('a firm admin can deactivate a staff member: sessions die, sign-in is refused, firm-key access is removed', async () => {
+    const { code } = await admin.post<{ code: string }>('/api/firm/invites', { email: 'temp@harbour.test', displayName: 'Tia Temp', role: 'firm_staff' })
+    const temp = client(host)
+    await register(temp, { email: 'temp@harbour.test', password: 'temp password 123', displayName: 'Tia Temp', deviceLabel: 'x', inviteCode: code, createVault: false, kdfParams: TEST_KDF_PARAMS, mode: 'LAW_FIRM_WHITE_LABEL' })
+    let tia = (await staffList()).find((u) => u.email === 'temp@harbour.test')!
+    await grantFirmKey(admin, firm, { userId: tia.userId, publicKey: tia.publicKey! })
+    expect((await unlockFirmAccess(temp, 'temp password 123', { tenantId, email: 'temp@harbour.test' })).firm).not.toBeNull()
+
+    await expectStatus(staff.post(`/api/firm/staff/${tia.userId}/deactivate`, {}), 403) // staff can't
+    const me = (await staffList()).find((u) => u.email === 'admin@harbour.test')!
+    await expectStatus(admin.post(`/api/firm/staff/${me.userId}/deactivate`, {}), 409) // nor can you lock yourself out
+    await admin.post(`/api/firm/staff/${tia.userId}/deactivate`, {})
+    await expectStatus(temp.get('/api/firm/clients'), 401)
+    await expectStatus(login(client(host), 'temp@harbour.test', 'temp password 123', 'x'), 403)
+    tia = (await staffList()).find((u) => u.email === 'temp@harbour.test')!
+    expect(tia).toMatchObject({ hasFirmKeyAccess: false })
+    expect(tia.deactivatedAt).not.toBeNull()
+    await expectStatus(grantFirmKey(admin, firm, { userId: tia.userId, publicKey: tia.publicKey! }), 409)
+
+    await admin.post(`/api/firm/staff/${tia.userId}/reactivate`, {})
+    const back = client(host)
+    await login(back, 'temp@harbour.test', 'temp password 123', 'x')
+    expect((await unlockFirmAccess(back, 'temp password 123', { tenantId, email: 'temp@harbour.test' })).firm).toBeNull() // needs a fresh grant
+    await admin.post(`/api/firm/staff/${tia.userId}/deactivate`, {})
+  })
+
+  // --- #12: audit coverage and the owner's own trail ----------------------------------------
+
+  it('records sign-ins, sign-outs, failed recovery attempts and dev clock moves, and owners can read their own trail', async () => {
+    const { api: owner, vault } = await onboardClient('client.ten@example.com', 'Client Ten')
+    const phone = client(host)
+    await login(phone, 'client.ten@example.com', 'Client Ten password!', 'Phone')
+    await phone.post('/api/auth/logout', {})
+    const wrongKey = generateRecoveryKey().display // well-formed, but not this account's
+    await expectStatus(
+      recoverWithRecoveryKey(client(host), { email: 'client.ten@example.com', recoveryKey: wrongKey, newPassword: 'x'.repeat(12), deviceLabel: 'x', kdfParams: TEST_KDF_PARAMS, mode: 'LAW_FIRM_WHITE_LABEL' }),
+      401,
+    )
+    await advanceDays(1)
+    await resetClock()
+
+    const { entries } = await owner.get<{ entries: AuditEntryDTO[] }>('/api/vault/audit')
+    const actions = entries.map((e) => e.action)
+    expect(actions).toEqual(expect.arrayContaining(['client_vault_created', 'estate_packet_issued', 'owner_heartbeat_sign_in', 'signed_out', 'recovery_key_attempt_failed']))
+    expect(entries.every((e) => e.vaultId === vault.vaultId)).toBe(true) // only their own vault
+
+    const all = (await admin.get<{ entries: AuditEntryDTO[] }>('/api/firm/audit')).entries.map((e) => e.action)
+    expect(all).toEqual(expect.arrayContaining(['staff_signed_in', 'dev_clock_moved', 'firm_key_grant_fetched', 'staff_deactivated']))
+    await expectStatus(staff.get('/api/vault/audit'), 403)
+    expect((await admin.get<AuditVerifyDTO>('/api/firm/audit/verify')).ok).toBe(true)
+  })
+
+  // --- #11 + #13: firm key rotation and owner-side pinning ---------------------------------
+
+  it('rotating the firm key reseals every Share B, cuts off old grants, and owners are warned about the new key', async () => {
+    const { api: owner, vault: v0 } = await onboardClient('client.eleven@example.com', 'Client Eleven')
+    let vault = await issueAndStorePacket(owner, v0, await getConfig(owner)) // pins the current firm key
+    const shareA = vault.payload.estatePacket!.shareA
+    expect(checkFirmKey(vault.payload, await getConfig(owner))?.state).toBe('match')
+
+    const oldFirm = firm
+    firm = await rotateFirmKey(admin, oldFirm)
+    const cfg = await getConfig(owner)
+    expect(cfg.firmPublicKey).not.toBe(Buffer.from(oldFirm.publicKey).toString('base64url'))
+    const keys = await admin.get<{ history: { retiredAt: string | null }[] }>('/api/firm/keys')
+    expect(keys.history.filter((h) => h.retiredAt === null)).toHaveLength(1)
+
+    // Staff with a grant got the new key; the deactivated user got nothing.
+    expect(Buffer.from((await unlockFirmAccess(staff, STAFF_PW, { tenantId, email: 'staff@harbour.test' })).firm!.privateKey).equals(Buffer.from(firm.privateKey))).toBe(true)
+    expect((await staffList()).find((u) => u.email === 'temp@harbour.test')!.hasFirmKeyAccess).toBe(false)
+
+    // The owner's client notices the change and refuses to seal to it without explicit consent.
+    const check = checkFirmKey(vault.payload, cfg)
+    expect(check?.state).toBe('changed')
+    await expect(issueEstatePacket(owner, vault, cfg)).rejects.toBeInstanceOf(FirmKeyChangedError)
+
+    // The packet issued before rotation still works: Share A is unchanged, Share B was resealed.
+    const { case: rc, caseCode } = await openCase(vault.vaultId, 'eve11@example.com')
+    const executor = client(host)
+    const kp = generateKeyPair()
+    await claimCase(executor, caseCode, kp)
+    await admin.post(`/api/firm/release-cases/${rc.id}/verify`, verifyBody(kp, '11'))
+    await expectStatus(releaseShareB(admin, rc.id, oldFirm), 409) // the old key is useless now
+    await releaseShareB(admin, rc.id, firm)
+    const result = await reconstructAndDecrypt(await fetchCase(executor), kp, shareA)
+    expect(result.payload.owner.displayName).toBe('Client Eleven')
+    vault = await refreshVault(owner, vault)
   })
 
   it('detects tampering with the audit chain', async () => {

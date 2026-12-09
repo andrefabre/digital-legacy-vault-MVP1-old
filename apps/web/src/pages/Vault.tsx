@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import QRCode from 'qrcode'
-import { getConfig, issueAndStorePacket, rotateRecoveryKey } from '@vault/client-core'
-import { CATEGORIES, getCategory, type Asset, type DeviceSessionDTO, type ReleaseCaseDTO } from '@vault/shared'
+import { FirmKeyChangedError, checkFirmKey, getConfig, issueAndStorePacket, pinFirmKey, rotateRecoveryKey } from '@vault/client-core'
+import { CATEGORIES, auditLabel, getCategory, type Asset, type AuditEntryDTO, type DeviceSessionDTO, type ReleaseCaseDTO } from '@vault/shared'
 import { AssetForm } from '../components/AssetForm'
 import { RecoveryKit } from '../components/RecoveryKit'
 import { Schedule } from '../components/Schedule'
@@ -38,6 +38,7 @@ export function VaultHome() {
   return (
     <div className="stack">
       {firm && <ReleaseAlerts />}
+      {firm && <FirmKeyNotice />}
       <div className="row spread">
         <div>
           <h1>{payload.owner.displayName}'s vault</h1>
@@ -143,6 +144,30 @@ function FieldRow({ label, value }: { label: string; value: string }) {
   )
 }
 
+/**
+ * Firm-key pinning (trust on first use). The fingerprint the owner accepted lives inside the encrypted
+ * payload. If the server starts serving a different firm key, say so plainly before anything is sealed to it.
+ */
+function FirmKeyNotice() {
+  const { vault, config, setVault } = useSession()
+  const { busy, error, run } = useAction()
+  const check = checkFirmKey(vault!.payload, config!)
+  if (check?.state !== 'changed') return null
+  return (
+    <div className="alert warn" data-testid="firm-key-changed">
+      <strong>{config!.name}'s encryption key has changed.</strong> You confirmed <span className="mono">{check.pinned}</span> on {fmtDate(check.pinnedAt)}; the key now
+      on file is <span className="mono">{check.current}</span>. Firms rotate keys after staff changes, and your printed packet still works. Before you accept it, ask{' '}
+      {config!.name} to confirm the new fingerprint by phone or in person.
+      {error && <p>{error}</p>}
+      <div className="row" style={{ marginTop: '0.5rem' }}>
+        <button className="btn secondary sm" disabled={busy} onClick={() => run(async () => setVault(await pinFirmKey(api, vault!, config!)))}>
+          The firm confirmed it: trust the new key
+        </button>
+      </div>
+    </div>
+  )
+}
+
 /** Owner-side alert: any release case on this vault, with an "I'm alive" cancel button. */
 function ReleaseAlerts() {
   const [cases, setCases] = useState<ReleaseCaseDTO[]>([])
@@ -163,7 +188,28 @@ function ReleaseAlerts() {
           <div>
             Executor <strong>{c.executorName}</strong> · <CaseBadge status={c.status} />
             {c.coolingOffEndsAt && c.status === 'cooling_off' && <> · escrow share releases {fmtDate(c.coolingOffEndsAt, true)}</>}
+            {c.status === 'cooling_off_paused' && (
+              <p className="small" data-testid="release-paused">
+                Because you signed in, the escrow release is <strong>on hold</strong>. Cancel it if you're well. If you want your executor to proceed (for example you're
+                unwell and asked them to), you can let it continue.
+              </p>
+            )}
           </div>
+          {c.status === 'cooling_off_paused' && (
+            <button
+              className="btn secondary"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  if (!confirm('Let the release continue? Your executor will receive the escrow share when the cooling-off ends.')) return
+                  await api.post(`/api/vault/release-cases/${c.id}/resume`)
+                  await load()
+                })
+              }
+            >
+              Let it continue
+            </button>
+          )}
           <button
             className="btn danger"
             disabled={busy}
@@ -261,9 +307,16 @@ export function EstatePacket() {
     if (packet) QRCode.toDataURL(packet.shareA, { errorCorrectionLevel: 'M', margin: 1, width: 220 }).then(setQr)
   }, [packet])
 
-  const issue = () =>
+  const [keyChange, setKeyChange] = useState<FirmKeyChangedError | null>(null)
+  const issue = (acceptChangedFirmKey = false) =>
     run(async () => {
-      setVault(await issueAndStorePacket(api, vault!, await getConfig(api)))
+      try {
+        setVault(await issueAndStorePacket(api, vault!, await getConfig(api), { acceptChangedFirmKey }))
+        setKeyChange(null)
+      } catch (e) {
+        if (e instanceof FirmKeyChangedError) return setKeyChange(e)
+        throw e
+      }
     })
 
   return (
@@ -290,11 +343,20 @@ export function EstatePacket() {
         {error && <Alert kind="error">{error}</Alert>}
         {!config!.firmKeysConfigured && <Alert kind="warn">{config!.name} hasn't finished setting up its firm keys yet, so packets can't be issued.</Alert>}
         {stale && <Alert kind="warn">The packet shown below is out of date. Issue a new one.</Alert>}
+        {keyChange && (
+          <Alert kind="warn">
+            {config!.name}'s key changed from <span className="mono">{keyChange.pinned}</span> to <span className="mono">{keyChange.current}</span> since you last
+            confirmed it. Ask the firm to confirm the new fingerprint before you seal a new Share B to it.{' '}
+            <button className="btn secondary sm" onClick={() => issue(true)} disabled={busy}>
+              Confirmed: issue with the new key
+            </button>
+          </Alert>
+        )}
         {vault!.packet && !packet && (
           <Alert kind="warn">A packet was issued on {fmtDate(vault!.packet.issuedAt)}, but no copy is stored in this vault to reprint. If you've lost the printed page, reissue it.</Alert>
         )}
         <div className="row">
-          <button className="btn" onClick={issue} disabled={busy || !config!.firmKeysConfigured} data-testid="issue-packet">
+          <button className="btn" onClick={() => issue()} disabled={busy || !config!.firmKeysConfigured} data-testid="issue-packet">
             {busy ? 'Splitting key…' : vault!.packet ? 'Reissue packet (invalidates the old Share A)' : 'Create my estate packet'}
           </button>
           {packet && (
@@ -331,6 +393,70 @@ export function EstatePacket() {
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Activity (LAW_FIRM_WHITE_LABEL): the owner's own slice of the audit chain
+// ---------------------------------------------------------------------------
+
+export function Activity() {
+  const [entries, setEntries] = useState<AuditEntryDTO[] | null>(null)
+  const { error, run } = useAction()
+  useEffect(() => {
+    run(async () => setEntries((await api.get<{ entries: AuditEntryDTO[] }>('/api/vault/audit')).entries))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const who = (actor: string) => {
+    const [role, email] = actor.split(':')
+    return role === 'owner' ? 'You' : role === 'executor' ? `Executor (${email})` : role?.startsWith('firm') ? `${email} (firm)` : role === 'platform' ? 'Platform' : actor
+  }
+  return (
+    <div className="stack">
+      <div>
+        <h1>Activity</h1>
+        <p className="muted">
+          Everything recorded about your vault, including every time the firm touched your release case. Entries come from a tamper-evident hash chain. Nobody can see
+          inside your vault from here: this is metadata only.
+        </p>
+      </div>
+      {error && <Alert kind="error">{error}</Alert>}
+      <div className="card">
+        <div className="table-wrap">
+          <table data-testid="activity">
+            <thead>
+              <tr>
+                <th>When</th>
+                <th>Who</th>
+                <th>What</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(entries ?? [])
+                .slice()
+                .reverse()
+                .map((e) => (
+                  <tr key={e.seq}>
+                    <td className="small">{fmtDate(e.at, true)}</td>
+                    <td className="small">{who(e.actor)}</td>
+                    <td>
+                      {auditLabel(e.action)}
+                      {typeof e.details.device === 'string' && <span className="small muted"> · {e.details.device}</span>}
+                    </td>
+                  </tr>
+                ))}
+              {entries && !entries.length && (
+                <tr>
+                  <td colSpan={3} className="muted">
+                    Nothing yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   )
 }

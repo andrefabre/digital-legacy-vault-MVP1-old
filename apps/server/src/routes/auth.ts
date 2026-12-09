@@ -6,11 +6,12 @@
 import { Hono } from 'hono'
 import { createHash } from 'node:crypto'
 import * as opaque from '@serenity-kit/opaque'
-import type { AuthResult, DeviceSessionDTO, NewVaultDTO, Role, SessionUser } from '@vault/shared'
+import type { AuthResult, DeviceSessionDTO, NewVaultDTO, Role, SessionUser, StaffKeyDTO } from '@vault/shared'
 import { appendAudit } from '../audit.ts'
 import { linkFor, newToken, normaliseCode, safeEqual, sendMail, sha256b64 } from '../context.ts'
 import type { Q } from '../db.ts'
-import { b64, body, checkLimit, email, envelope, fail, iso, kdfParams, rateLimit, requireAuth, str, uuid, type C, type Env } from '../http.ts'
+import { actorOf, b64, body, checkLimit, email, envelope, fail, iso, kdfParams, rateLimit, requireAuth, str, uuid, type C, type Env } from '../http.ts'
+import { pauseCoolingOffOnOwnerSignIn } from '../release.ts'
 
 interface PendingLogin {
   serverLoginState: string
@@ -56,7 +57,7 @@ export async function createSession(c: C, q: Q, userId: string, deviceLabel: str
   const token = newToken()
   const r = await q.query<{ id: string }>(
     'insert into sessions (tenant_id, user_id, token_hash, device_label, created_at, last_seen_at) values ($1,$2,$3,$4,$5,$5) returning id',
-    [c.get('tenant').id, userId, sha256b64(token), deviceLabel.slice(0, 120) || 'Unknown device', c.get('ctx').clock.now()],
+    [c.get('tenant').id, userId, sha256b64(token), deviceLabel.slice(0, 120) || 'Unknown device', c.get('ctx').sessionClock.now()],
   )
   return { token, sessionId: r.rows[0]!.id }
 }
@@ -85,6 +86,16 @@ function parseNewVault(v: unknown, allowWeak: boolean): NewVaultDTO {
   }
 }
 
+export function parseStaffKey(v: unknown, allowWeak: boolean): StaffKeyDTO {
+  const x = (v ?? {}) as Record<string, unknown>
+  const kdf = (x.kdf ?? {}) as Record<string, unknown>
+  return {
+    publicKey: b64(x.publicKey, 'staffKey.publicKey', 64),
+    wrappedPrivateKey: envelope(x.wrappedPrivateKey, 'staffKey.wrappedPrivateKey', 200),
+    kdf: { salt: b64(kdf.salt, 'staffKey.kdf.salt', 64), params: kdfParams(kdf.params, allowWeak) },
+  }
+}
+
 export const authRoutes = new Hono<Env>()
 
 authRoutes.post('/register/start', rateLimit('register', 30), async (c) => {
@@ -94,20 +105,23 @@ authRoutes.post('/register/start', rateLimit('register', 30), async (c) => {
   const mail = email(b.email)
   const registrationRequest = b64(b.registrationRequest, 'registrationRequest', 200)
   const inviteCode = str(b.inviteCode, 'inviteCode', 64, { optional: true })
-  await ctx.db.withTenant(tenant.id, async (q) => {
+  const role = await ctx.db.withTenant(tenant.id, async (q): Promise<Role> => {
     // Invite first, so an invite-only tenant doesn't reveal which emails already have accounts.
-    if (!c.get('features').openRegistration && !(await findInvite(q, inviteCode, mail))) {
+    const invite = await findInvite(q, inviteCode, mail)
+    if (!c.get('features').openRegistration && !invite) {
       fail(403, `${tenant.name} vaults are invite-only. Use the invite link sent by the firm (the email must match the invite).`)
     }
     const exists = await q.query('select 1 from users where email = $1', [mail])
     if (exists.rows.length) fail(409, 'An account with that email already exists. Sign in instead.')
+    return invite?.role ?? 'owner'
   })
   const { registrationResponse } = opaque.server.createRegistrationResponse({
     serverSetup: ctx.secrets.opaqueServerSetup,
     userIdentifier: opaqueId(tenant.id, mail),
     registrationRequest,
   })
-  return c.json({ registrationResponse })
+  // The role tells the browser what to prepare: a vault (clients) or a personal key pair (firm users).
+  return c.json({ registrationResponse, role })
 })
 
 authRoutes.post('/register/finish', rateLimit('register', 30), async (c) => {
@@ -128,10 +142,20 @@ authRoutes.post('/register/finish', rateLimit('register', 30), async (c) => {
     if (!features.openRegistration && !invite) fail(403, 'A valid invite is required.')
     const role: Role = invite?.role ?? 'owner'
     const vault = role === 'owner' ? parseNewVault(b.vault, ctx.allowWeakKdf) : null
+    const staffKey = role === 'owner' ? null : parseStaffKey(b.staffKey, ctx.allowWeakKdf)
 
     const u = await q.query<{ id: string }>(
-      'insert into users (tenant_id, email, display_name, role, opaque_record) values ($1,$2,$3,$4,$5) returning id',
-      [tenant.id, mail, displayName, role, registrationRecord],
+      'insert into users (tenant_id, email, display_name, role, opaque_record, key_public, key_wrapped, key_kdf) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id',
+      [
+        tenant.id,
+        mail,
+        displayName,
+        role,
+        registrationRecord,
+        staffKey?.publicKey ?? null,
+        staffKey ? JSON.stringify(staffKey.wrappedPrivateKey) : null,
+        staffKey ? JSON.stringify(staffKey.kdf) : null,
+      ],
     )
     const userId = u.rows[0]!.id
     const now = ctx.clock.now()
@@ -213,22 +237,39 @@ authRoutes.post('/login/finish', rateLimit('login', 30), async (c) => {
     return fail(401, 'Email or password is incorrect.')
   }
   const userId = pending.userId
-  const result = await ctx.db.withTenant(tenant.id, async (q): Promise<AuthResult> => {
+  const result = await ctx.db.withTenant(tenant.id, async (q): Promise<AuthResult | null> => {
+    const d = await q.query<{ deactivated_at: Date | null }>('select deactivated_at from users where id = $1', [userId])
+    if (d.rows[0]?.deactivated_at) return null
     const s = await createSession(c, q, userId, deviceLabel)
     const user = await loadSessionUser(q, userId)
-    if (c.get('features').auditLog && user.role === 'owner') {
-      await appendAudit(q, tenant.id, ctx.clock.now(), { actor: `owner:${user.email}`, action: 'owner_heartbeat_sign_in', vaultId: user.vaultId })
+    const now = ctx.clock.now()
+    if (c.get('features').auditLog) {
+      const owner = user.role === 'owner'
+      await appendAudit(q, tenant.id, now, {
+        actor: `${user.role}:${user.email}`,
+        action: owner ? 'owner_heartbeat_sign_in' : 'staff_signed_in',
+        vaultId: user.vaultId,
+        details: { device: deviceLabel.slice(0, 120) || 'Unknown device' },
+      })
+      // Proof of life: an owner signing in puts any running Share C cooling-off on hold.
+      if (owner && user.vaultId) await pauseCoolingOffOnOwnerSignIn(ctx, q, tenant, user.vaultId, user.email)
     }
     return { ...s, user }
   })
+  if (!result) return fail(403, `Your access to ${tenant.name} has been deactivated. Contact a firm administrator.`)
   return c.json(result)
 })
 
 authRoutes.post('/logout', requireAuth(), async (c) => {
   const { sessionId } = c.get('auth')
-  await c.get('ctx').db.withTenant(c.get('tenant').id, (q) =>
-    q.query('update sessions set revoked_at = $1 where id = $2', [c.get('ctx').clock.now(), sessionId]),
-  )
+  const ctx = c.get('ctx')
+  await ctx.db.withTenant(c.get('tenant').id, async (q) => {
+    await q.query('update sessions set revoked_at = $1 where id = $2', [ctx.sessionClock.now(), sessionId])
+    if (c.get('features').auditLog) {
+      const user = await loadSessionUser(q, c.get('auth').userId)
+      await appendAudit(q, c.get('tenant').id, ctx.clock.now(), { actor: actorOf(c), action: 'signed_out', vaultId: user.vaultId, details: { sessionId } })
+    }
+  })
   return c.json({ ok: true })
 })
 
@@ -261,7 +302,15 @@ authRoutes.post('/recover/start', rateLimit('recover', 10), async (c) => {
     return r.rows[0] ?? null
   })
   const presented = createHash('sha256').update(Buffer.from(recoveryAuthKey, 'base64url')).digest('base64url')
-  if (!found || !safeEqual(presented, found.recovery_verifier)) return fail(401, 'That recovery key does not match this account.')
+  if (!found || !safeEqual(presented, found.recovery_verifier)) {
+    // Logged (for existing accounts) in its own transaction, so the failure response doesn't roll it back.
+    if (found && c.get('features').auditLog) {
+      await ctx.db.withTenant(tenant.id, (q) =>
+        appendAudit(q, tenant.id, ctx.clock.now(), { actor: `unknown:${mail}`, action: 'recovery_key_attempt_failed', vaultId: found.vault_id }),
+      )
+    }
+    return fail(401, 'That recovery key does not match this account.')
+  }
   const { registrationResponse } = opaque.server.createRegistrationResponse({
     serverSetup: ctx.secrets.opaqueServerSetup,
     userIdentifier: opaqueId(tenant.id, mail),
@@ -295,7 +344,7 @@ authRoutes.post('/recover/finish', rateLimit('recover', 10), async (c) => {
       now,
       pending.vaultId,
     ])
-    await q.query('update sessions set revoked_at = $1 where user_id = $2 and revoked_at is null', [now, pending.userId])
+    await q.query('update sessions set revoked_at = $1 where user_id = $2 and revoked_at is null', [ctx.sessionClock.now(), pending.userId])
     await sendMail(
       q,
       tenant.id,
@@ -341,13 +390,23 @@ sessionRoutes.get('/', async (c) => {
 sessionRoutes.delete('/:id', async (c) => {
   const id = uuid(c.req.param('id'), 'session id')
   const { userId } = c.get('auth')
-  const ok = await c.get('ctx').db.withTenant(c.get('tenant').id, async (q) => {
-    const r = await q.query('update sessions set revoked_at = $1 where id = $2 and user_id = $3 and revoked_at is null', [
-      c.get('ctx').clock.now(),
-      id,
-      userId,
-    ])
-    return (r.affectedRows ?? 0) > 0
+  const ctx = c.get('ctx')
+  const ok = await ctx.db.withTenant(c.get('tenant').id, async (q) => {
+    const r = await q.query<{ device_label: string }>(
+      'update sessions set revoked_at = $1 where id = $2 and user_id = $3 and revoked_at is null returning device_label',
+      [ctx.sessionClock.now(), id, userId],
+    )
+    const row = r.rows[0]
+    if (row && c.get('features').auditLog) {
+      const user = await loadSessionUser(q, userId)
+      await appendAudit(q, c.get('tenant').id, ctx.clock.now(), {
+        actor: actorOf(c),
+        action: 'session_revoked',
+        vaultId: user.vaultId,
+        details: { sessionId: id, device: row.device_label },
+      })
+    }
+    return !!row
   })
   if (!ok) return fail(404, 'Session not found')
   return c.json({ ok: true })

@@ -24,7 +24,12 @@ const TENANT_TABLES = [
   'release_cases',
   'audit_log',
   'outbox',
+  'firm_keys',
+  'firm_key_grants',
 ] as const
+
+/** Bump when the schema changes. Prototype policy: no migrations, `npm run setup` rebuilds the local DB. */
+export const SCHEMA_VERSION = 2
 
 const SCHEMA = /* sql */ `
 create table if not exists tenants (
@@ -35,8 +40,6 @@ create table if not exists tenants (
   name text not null,
   theme jsonb not null default '{}'::jsonb,
   firm_public_key text,
-  firm_private_key_wrapped jsonb,
-  firm_key_kdf jsonb,
   created_at timestamptz not null default now()
 );
 
@@ -47,8 +50,34 @@ create table if not exists users (
   display_name text not null,
   role text not null check (role in ('owner','firm_admin','firm_staff')),
   opaque_record text not null,
+  -- Firm users only: personal X25519 key, private half wrapped client-side under Argon2id(password).
+  key_public text,
+  key_wrapped jsonb,
+  key_kdf jsonb,
+  deactivated_at timestamptz,
   created_at timestamptz not null default now(),
   unique (tenant_id, email)
+);
+
+-- History of the firm's public keys (rotation leaves a trail clients can check against).
+create table if not exists firm_keys (
+  tenant_id uuid not null references tenants(id),
+  public_key text not null,
+  created_by uuid,
+  created_at timestamptz not null default now(),
+  retired_at timestamptz,
+  primary key (tenant_id, public_key)
+);
+
+-- The firm private key sealed to each authorised firm user's personal public key.
+create table if not exists firm_key_grants (
+  tenant_id uuid not null references tenants(id),
+  user_id uuid not null references users(id) on delete cascade,
+  firm_public_key text not null,
+  sealed_private_key text not null,
+  granted_by uuid,
+  created_at timestamptz not null default now(),
+  primary key (user_id, firm_public_key)
 );
 
 create table if not exists invites (
@@ -115,6 +144,8 @@ create table if not exists vault_shares (
   share_set_id text not null,
   sealed_share_b text not null,
   sealed_share_c text not null,
+  -- Which firm public key Share B is sealed to (changes on rotation).
+  firm_public_key text not null,
   created_at timestamptz not null default now(),
   superseded_at timestamptz
 );
@@ -134,7 +165,12 @@ create table if not exists release_cases (
   share_b_for_executor text,
   share_b_released_at timestamptz,
   share_c_requested_at timestamptz,
+  share_c_requested_by uuid,
+  share_c_reason text,
+  share_c_approved_at timestamptz,
+  share_c_approved_by uuid,
   cooling_off_ends_at timestamptz,
+  cooling_off_paused_at timestamptz,
   share_c_for_executor text,
   share_c_released_at timestamptz,
   cancelled_at timestamptz,
@@ -200,16 +236,45 @@ export interface Db {
   close(): Promise<void>
 }
 
+/**
+ * Update the caller's own tenant row (not RLS-scoped, app_user can only read it) inside a
+ * withTenant() transaction, so a firm key change commits atomically with its grants and reseals.
+ * The tenant id must come from resolveTenant(), never from request input.
+ */
+export async function updateOwnTenant(q: Q, tenantId: string, sql: string, params: unknown[]): Promise<number> {
+  await q.exec('reset role')
+  try {
+    const r = await q.query(sql.replace('{tenant}', '$' + (params.length + 1)), [...params, tenantId])
+    return r.affectedRows ?? 0
+  } finally {
+    await q.exec('set local role app_user')
+  }
+}
+
+async function checkSchemaVersion(pg: PGlite) {
+  await pg.exec('create table if not exists meta (key text primary key, value text not null)')
+  const v = await pg.query<{ value: string }>(`select value from meta where key = 'schema_version'`)
+  const existing = await pg.query(`select 1 from information_schema.tables where table_name = 'users'`)
+  const current = v.rows[0]?.value ?? (existing.rows.length ? '1' : null)
+  if (current !== null && current !== String(SCHEMA_VERSION)) {
+    throw new Error(`The local database uses schema v${current}, but this code needs v${SCHEMA_VERSION}. Stop the server and run \`npm run setup\` to rebuild it.`)
+  }
+  await pg.query(`insert into meta (key, value) values ('schema_version', $1) on conflict (key) do nothing`, [String(SCHEMA_VERSION)])
+}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v)
 
 export async function openDb(dataDir?: string): Promise<Db> {
   const pg = dataDir ? new PGlite(dataDir) : new PGlite()
   await pg.waitReady
+  await checkSchemaVersion(pg)
   await pg.exec(SCHEMA)
   await pg.exec(rlsSql())
   // audit_log is append-only for the app role: no UPDATE.
   await pg.exec('revoke update on audit_log from app_user;')
+  // Grants are deleted on deactivation and rotation.
+  await pg.exec('grant delete on firm_key_grants to app_user;')
   return {
     pg,
     admin: pg,

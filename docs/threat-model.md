@@ -13,7 +13,7 @@ status are below.
 | VEK | ✗ (only wrapped forms) | ✗ | ✗ |
 | Offline recovery key | ✗ (only SHA-256 of a derived auth key) | ✗ | ✗ |
 | Share A | ✗ (printed only) | ✗ | holds the paper packet |
-| Share B | sealed only | can open with the custody passphrase | sealed to their device key after verification |
+| Share B | sealed only | firm users with a key grant can open it (each with their own password) | sealed to their device key after verification |
 | Share C | can open with the escrow key | ✗ | sealed to their device key after cooling-off |
 
 **Operational metadata that is visible on purpose:** account email and
@@ -38,7 +38,11 @@ run the practice, and the emails need them for alerts.
      confirmed in person** at verification (the server enforces it), and the
      **firm key fingerprint is printed on the estate packet** and shown in
      the firm portal for comparison.
-   - Still open: pinning or signing the firm key (#13).
+   - Also shipped: the owner's client pins the firm key fingerprint inside the
+     encrypted payload (trust on first use) and warns if it changes.
+   - Still open: rotations endorsed by the previous key, or a transparency
+     log (#13). A server that substitutes the key *before* first use is only
+     caught by comparing the printed fingerprint with the firm.
 3. **Executor device.** The ephemeral private key lives in `localStorage` on
    the executor's browser. XSS on the tenant origin would expose it. No XSS
    sinks were found (no `dangerouslySetInnerHTML`; links are scheme-checked).
@@ -56,17 +60,17 @@ run the practice, and the emails need them for alerts.
 | # | Finding | Severity | Status |
 | --- | --- | --- | --- |
 | 1 | Executor-reported "decrypted" event closed the case, which blocked the owner's cancel while the sweep still released Share C | High | **Fixed.** The event is informational and never closes a case with C cooling off; owners can cancel any uncancelled case; the sweep skips completed cases. Regression test added |
-| 2 | One firm user could open, verify and release a case to themselves (and saw the case code) | High | **Fixed.** The opener can't verify; only an admin who didn't open the case can request Share C; the case code goes only to the executor's email. A second-approver workflow for C is tracked in #10 |
+| 2 | One firm user could open, verify and release a case to themselves (and saw the case code) | High | **Fixed.** The opener can't verify; only an admin who didn't open the case can request Share C, and a different firm user must approve it (#10) before the cooling-off starts; an owner signing in puts the cooling-off on hold; the case code goes only to the executor's email |
 | 3 | Dev tools on by default and reachable by CSRF / DNS rebinding (mailbox leaks invite and case codes; clock releases every Share C) | High | **Fixed.** Opt-in (`--dev-tools` / `DEV_TOOLS=1`); every request needs an `x-dev-tools: 1` header (forces a CORS preflight that is never granted) and a `*.localhost` Host. Test added |
 | 4 | Rate limit keyed on client-controlled `X-Forwarded-For`; unbounded pending-state maps | Medium | **Fixed.** XFF is only trusted with `TRUST_PROXY=1`; per-account limits on login and recovery; maps are bounded |
-| 5 | KDF params accepted down to 8 KiB/1 pass (weak wrapping of the shared firm key) or up to 1 GiB (unusable for other staff) | Medium | **Fixed.** Floor of 64 MiB and 2 passes, ceiling of 256 MiB (tests opt into weak params via `ALLOW_WEAK_KDF`). Firm key rotation is tracked in #11 |
-| 6 | Sessions never expire; staff can't be deactivated | Medium | Open: #11 |
-| 7 | Audit gaps (staff sign-in, wrapped-key and Share B fetches, claim conflicts, revocations, dev clock); no owner view of their own audit trail | Low–Med | Open: #12 |
+| 5 | KDF params accepted down to 8 KiB/1 pass (weak wrapping of the shared firm key) or up to 1 GiB (unusable for other staff) | Medium | **Fixed.** Floor of 64 MiB and 2 passes, ceiling of 256 MiB (tests opt into weak params via `ALLOW_WEAK_KDF`). The shared custody passphrase is gone: the firm key is sealed to each firm user's own key, and admins can rotate it (#11) |
+| 6 | Sessions never expire; staff can't be deactivated | Medium | **Fixed (#11).** Idle and absolute session limits per role; admins deactivate firm users (sessions revoked, key grant deleted) and rotate the firm key |
+| 7 | Audit gaps (staff sign-in, wrapped-key and Share B fetches, claim conflicts, revocations, dev clock); no owner view of their own audit trail | Low–Med | **Fixed (#12).** All listed events are logged (failures in their own transaction so they survive the refusal); owners see their own trail on the Activity page |
 | 8 | `register/start` revealed existing accounts before checking the invite | Low | **Fixed.** The invite is checked first on invite-only tenants |
 | 9 | CSV formula guard missed leading whitespace, newlines, `%` and fullwidth forms | Low | **Fixed.** Values are NFKC-normalised and trimmed before the check. Test added |
-| 10 | Server key substitution (firm key / executor key) | High (design) | **Partly fixed:** executor fingerprint (enforced) and firm fingerprint on the packet. Pinning or signing: #13 |
+| 10 | Server key substitution (firm key / executor key) | High (design) | **Mostly fixed:** executor fingerprint (enforced), firm fingerprint on the packet, and the owner's client pins the firm key inside the encrypted vault and refuses to seal to a changed key without consent (#13). Still open: signed rotations or a transparency log |
 | 11 | Audit chain rewritable by a DB superuser | Design | Open: #14 |
-| 12 | Escrow key on disk, tokens in localStorage, shared custody passphrase, repeated case reopening | Accepted for the prototype | Documented in the architecture doc's "Not yet built" section |
+| 12 | Escrow key on disk, tokens in localStorage, repeated case reopening | Accepted for the prototype | Documented in the architecture doc's "Not yet built" section |
 
 Before any real client data is entered, plan an independent penetration test
 and cryptographic design review. The spec suggests funding this through the

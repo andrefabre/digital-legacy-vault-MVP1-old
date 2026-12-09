@@ -46,6 +46,17 @@ export function featuresFor(mode: Mode): Features {
 /** Share C failover cooling-off period (spec §2.2). */
 export const COOLING_OFF_DAYS = 14
 
+/**
+ * Session lifetimes. Idle: time since the session was last used. Absolute: time since sign-in.
+ * Firm users get short sessions because their sessions can release shares; owners get long ones
+ * because their vault still needs the password (or a passkey) on every reload.
+ */
+export const SESSION_POLICY: Record<'owner' | 'firm_admin' | 'firm_staff', { idleMinutes: number; absoluteHours: number }> = {
+  owner: { idleMinutes: 7 * 24 * 60, absoluteHours: 30 * 24 },
+  firm_admin: { idleMinutes: 120, absoluteHours: 12 },
+  firm_staff: { idleMinutes: 120, absoluteHours: 12 },
+}
+
 export type Role = 'owner' | 'firm_admin' | 'firm_staff'
 
 export interface TenantTheme {

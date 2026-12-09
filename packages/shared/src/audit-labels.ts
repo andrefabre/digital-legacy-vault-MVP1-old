@@ -1,0 +1,46 @@
+/**
+ * Plain-English labels for audit actions, shared by the firm audit log and the owner's activity view.
+ * Unknown actions fall back to the raw action name.
+ */
+export const AUDIT_LABELS: Record<string, string> = {
+  tenant_onboarded: 'Firm onboarded',
+  invite_created: 'Invite sent',
+  client_vault_created: 'Vault created',
+  staff_account_created: 'Staff account created',
+  owner_heartbeat_sign_in: 'Owner signed in',
+  staff_signed_in: 'Firm user signed in',
+  signed_out: 'Signed out',
+  session_revoked: 'Device signed out remotely',
+  session_expired: 'Session expired',
+  vault_updated: 'Vault updated',
+  vault_reviewed: 'Vault reviewed',
+  recovery_key_rotated: 'Recovery key replaced',
+  recovery_key_attempt_failed: 'Failed recovery-key attempt',
+  owner_recovered_with_recovery_key: 'Password reset with recovery key',
+  estate_packet_issued: 'Estate packet issued',
+  firm_keys_generated: 'Firm key created',
+  firm_key_rotated: 'Firm key rotated',
+  firm_key_granted: 'Firm key access granted',
+  firm_key_grant_fetched: 'Firm key unlocked by a firm user',
+  staff_deactivated: 'Firm user deactivated',
+  staff_reactivated: 'Firm user reactivated',
+  release_case_opened: 'Release case opened',
+  executor_device_bound: 'Executor opened their recovery link',
+  executor_claim_conflict: 'Second device tried to open the case (blocked)',
+  death_certificate_and_will_verified: 'Death Certificate and Will verified',
+  sealed_share_b_fetched: 'Firm share accessed for release',
+  share_b_released_to_executor: 'Firm share released to executor',
+  share_c_requested: 'Escrow share requested',
+  share_c_approved_cooling_off_started: 'Escrow request approved: 14-day cooling-off started',
+  cooling_off_paused_owner_signed_in: 'Cooling-off paused: owner signed in',
+  cooling_off_resumed_by_owner: 'Owner allowed the release to continue',
+  share_c_released_after_cooling_off: 'Escrow share released after cooling-off',
+  release_cancelled_by_owner: 'Release cancelled by owner',
+  release_cancelled_by_firm: 'Release cancelled by firm',
+  executor_vault_decrypted: 'Executor opened the asset schedule',
+  executor_schedule_exported_csv: 'Executor exported the schedule (CSV)',
+  executor_schedule_printed: 'Executor printed the schedule',
+  dev_clock_moved: 'Dev clock moved (testing only)',
+}
+
+export const auditLabel = (action: string) => AUDIT_LABELS[action] ?? action.replace(/_/g, ' ')

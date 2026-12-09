@@ -7,7 +7,7 @@ import { Alert } from './components/ui'
 import { ForgotPassword, Home, Login, Register, Unlock } from './pages/Auth'
 import { FirmCase, FirmHome } from './pages/Firm'
 import { DevMailbox, Recover } from './pages/Recover'
-import { EstatePacket, Security, VaultHome } from './pages/Vault'
+import { Activity, EstatePacket, Security, VaultHome } from './pages/Vault'
 import { SessionProvider, useSession } from './lib/session'
 import './styles.css'
 
@@ -62,6 +62,7 @@ function Shell() {
         <Route path="vault" element={<RequireUnlockedOwner><VaultHome /></RequireUnlockedOwner>} />
         <Route path="vault/security" element={<RequireUnlockedOwner><Security /></RequireUnlockedOwner>} />
         <Route path="vault/packet" element={<Feature name="thresholdRelease"><RequireUnlockedOwner><EstatePacket /></RequireUnlockedOwner></Feature>} />
+        <Route path="vault/activity" element={<Feature name="auditLog"><RequireUnlockedOwner><Activity /></RequireUnlockedOwner></Feature>} />
         <Route path="firm" element={<Feature name="firmPortal"><RequireStaff><FirmHome /></RequireStaff></Feature>} />
         <Route path="firm/cases/:id" element={<Feature name="firmPortal"><RequireStaff><FirmCase /></RequireStaff></Feature>} />
         <Route path="recover" element={<Feature name="executorRecovery"><Recover /></Feature>} />

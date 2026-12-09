@@ -10,6 +10,7 @@
 import { Hono } from 'hono'
 import type { DevMail } from '@vault/shared'
 import { hostOf, iso, type Env } from '../http.ts'
+import { appendAudit } from '../audit.ts'
 import { sweepAllTenants } from '../release.ts'
 
 export const devRoutes = new Hono<Env>()
@@ -51,6 +52,13 @@ devRoutes.post('/clock', async (c) => {
     const days = Number(b.advanceDays)
     if (!Number.isFinite(days) || days <= 0 || days > 365) return c.json({ error: 'advanceDays must be 0–365' }, 422)
     ctx.clock.advance(days * 86_400_000)
+  }
+  // Leave a trace in every firm's audit chain: moved time explains otherwise impossible timestamps.
+  const firms = await ctx.db.admin.query<{ id: string }>(`select id from tenants where mode = 'LAW_FIRM_WHITE_LABEL'`)
+  for (const t of firms.rows) {
+    await ctx.db.withTenant(t.id, (q) =>
+      appendAudit(q, t.id, ctx.clock.now(), { actor: 'dev:clock', action: 'dev_clock_moved', details: { offsetDays: ctx.clock.offsetMs / 86_400_000 } }),
+    )
   }
   const released = await sweepAllTenants(ctx)
   return c.json({ now: ctx.clock.now().toISOString(), offsetDays: ctx.clock.offsetMs / 86_400_000, sharesReleased: released })

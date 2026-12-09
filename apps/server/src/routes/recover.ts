@@ -56,7 +56,14 @@ recoverRoutes.post('/claim', rateLimit('recover-claim', 20), async (c) => {
     const rc = await caseByCode(q, code)
     if (rc.cancelled_at) fail(410, 'This release case was cancelled')
     if (rc.executor_public_key && rc.executor_public_key !== executorPublicKey) {
-      fail(409, 'This case was already opened on another device. Ask the firm to reissue the case if you need to switch devices.')
+      // Logged and committed before refusing: a second device holding the code is worth the firm's attention.
+      await appendAudit(q, tenant.id, ctx.clock.now(), {
+        actor: `executor:${rc.executor_email}`,
+        action: 'executor_claim_conflict',
+        vaultId: rc.vault_id,
+        details: { caseId: rc.id, attemptedKeyFingerprint: keyFingerprint(executorPublicKey) },
+      })
+      return 'conflict' as const
     }
     if (!rc.executor_public_key) {
       const now = ctx.clock.now()
@@ -67,13 +74,14 @@ recoverRoutes.post('/claim', rateLimit('recover-claim', 20), async (c) => {
         vaultId: rc.vault_id,
         details: { caseId: rc.id },
       })
-      const staff = await q.query<{ email: string }>(`select email from users where role in ('firm_admin','firm_staff')`)
+      const staff = await q.query<{ email: string }>(`select email from users where role in ('firm_admin','firm_staff') and deactivated_at is null`)
       for (const s of staff.rows) {
         await sendMail(q, tenant.id, s.email, `Executor ready for verification: ${rc.owner_name}`, `${rc.executor_name} has opened their recovery link. Verify the Death Certificate and Will to continue.`)
       }
     }
     return view(c, q, await caseByCode(q, code))
   })
+  if (res === 'conflict') return fail(409, 'This case was already opened on another device. Ask the firm to reissue the case if you need to switch devices.')
   return c.json(res)
 })
 

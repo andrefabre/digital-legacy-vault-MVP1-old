@@ -3,7 +3,6 @@ import { acceptRecoveryKit, addAsset, linkFromMail, login, registerViaForm, url 
 
 const HOST = 'harbour.localhost'
 const ADMIN = { email: 'admin@harbour.test', password: 'harbour admin password' }
-const CUSTODY = 'harbour custody passphrase'
 
 async function newPage(browser: Browser): Promise<Page> {
   return (await browser.newContext()).newPage()
@@ -52,6 +51,17 @@ async function openReleaseCase(staffPage: Page, clientName: string, executorEmai
   return decodeURIComponent(new URL(link).searchParams.get('code')!)
 }
 
+/** A full page load forgets the in-memory firm key, by design. The admin's password unlocks it again. */
+async function unlockFirmIfPrompted(admin: Page) {
+  const prompt = admin.getByTestId('firm-unlock')
+  await expect(prompt.or(admin.getByTestId('firm-access-ok')).or(admin.getByRole('button', { name: 'Release Share B to executor' })).first()).toBeVisible()
+  if (await prompt.isVisible()) {
+    await prompt.locator('input[name=unlockPassword]').fill(ADMIN.password)
+    await prompt.getByRole('button', { name: 'Unlock' }).click()
+    await expect(prompt).toHaveCount(0)
+  }
+}
+
 async function verifyAndReleaseB(admin: Page, clientName: string, executor: Page) {
   const fingerprint = (await executor.getByTestId('device-fingerprint').textContent())!.trim()
   await admin.goto(url(HOST, '/firm'))
@@ -62,7 +72,8 @@ async function verifyAndReleaseB(admin: Page, clientName: string, executor: Page
   await admin.check('input[name=dcSighted]')
   await admin.check('input[name=willOk]')
   await admin.getByRole('button', { name: 'Record verification' }).click()
-  await admin.fill('input[name=custodyPass]', CUSTODY)
+  await expect(admin.getByRole('heading', { name: /Release the firm's share/ })).toBeVisible()
+  await unlockFirmIfPrompted(admin)
   await admin.getByRole('button', { name: 'Release Share B to executor' }).click()
   await expect(admin.getByText('Share B released', { exact: true })).toBeVisible()
 }
@@ -79,10 +90,10 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
     await expect(admin.locator('.brand')).toContainText('Harbour & Co Lawyers')
     await registerViaForm(admin, { name: 'Hana Harbour', password: ADMIN.password })
     await expect(admin.getByRole('heading', { name: /firm portal/ })).toBeVisible()
-    await admin.fill('input[name=custody]', CUSTODY)
-    await admin.fill('input[name=custodyConfirm]', CUSTODY)
+    // No custody passphrase: the firm key is sealed to the admin's own password-protected key.
     await admin.getByRole('button', { name: 'Generate firm keys' }).click()
     await expect(admin.getByTestId('firm-key-setup')).toHaveCount(0)
+    await expect(admin.getByTestId('firm-access-ok')).toBeVisible()
 
     // Invite a staff member: separation of duties needs a second person to open cases.
     await admin.fill('input[name=inviteName]', 'Sol Staff')
@@ -93,6 +104,15 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
     await staff.goto((await admin.getByTestId('invite-link').textContent())!)
     await registerViaForm(staff, { name: 'Sol Staff', password: 'staff password 123' })
     await expect(staff.getByRole('heading', { name: /firm portal/ })).toBeVisible()
+    await expect(staff.getByTestId('firm-access-pending')).toBeVisible()
+
+    // The admin grants Sol access to the firm key (sealed to Sol's personal key in the admin's browser).
+    await admin.reload()
+    await admin.fill('input[name=unlockPassword]', ADMIN.password) // a reload forgets keys; the password unlocks them again
+    await admin.getByRole('button', { name: 'Unlock' }).click()
+    const solRow = admin.getByTestId('staff-row').filter({ hasText: 'Sol Staff' })
+    await solRow.getByRole('button', { name: 'Grant access' }).click()
+    await expect(solRow.getByText('Has access')).toBeVisible()
   })
 
   test('clients are invite-only', async ({ page }) => {
@@ -149,7 +169,13 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
     await verifyAndReleaseB(admin, 'Bob Client', executor)
     await admin.fill('input[name=shareCReason]', 'Packet destroyed in a flood')
     await admin.getByRole('button', { name: /Request Share C/ }).click()
-    await expect(admin.getByText('Cooling-off', { exact: true })).toBeVisible()
+    await expect(admin.getByText('Escrow: awaiting approval', { exact: true })).toBeVisible()
+    await expect(admin.getByText(/Waiting for a second firm user/)).toBeVisible()
+
+    // Four-eyes: a second firm user approves.
+    await staff.goto(admin.url())
+    await staff.getByRole('button', { name: /Approve/ }).click()
+    await expect(staff.getByText('Cooling-off', { exact: true })).toBeVisible()
 
     await expect(executor.getByText(/14-day cooling-off, ending/)).toBeVisible({ timeout: 20_000 })
     admin.once('dialog', (d) => d.accept())
@@ -159,6 +185,28 @@ test.describe.serial('LAW_FIRM_WHITE_LABEL mode', () => {
     await expect(executor.getByTestId('schedule')).toContainText('Bob Client domain')
     await expect(executor.getByText(/Share B\+C/)).toBeVisible()
     await admin.request.post(url('localhost', '/api/dev/clock'), { data: { reset: true }, headers: { 'x-dev-tools': '1' } })
+  })
+
+  test('key rotation: the client is told the firm key changed, and can see every event in their activity log', async ({ browser }) => {
+    const { client } = await onboardClient(admin, browser, 'Cara Client', 'cara@client.test')
+    await admin.goto(url(HOST, '/firm'))
+    await unlockFirmIfPrompted(admin)
+    admin.once('dialog', (d) => d.accept())
+    await admin.getByTestId('rotate-firm-key').click()
+    await expect(admin.getByText(/Rotated. New fingerprint/)).toBeVisible()
+
+    await client.reload()
+    await client.fill('input[name=password]', 'Cara Client secret pw')
+    await client.getByRole('button', { name: 'Unlock' }).click()
+    await expect(client.getByTestId('firm-key-changed')).toBeVisible()
+    await client.getByRole('button', { name: /trust the new key/ }).click()
+    await expect(client.getByTestId('firm-key-changed')).toHaveCount(0)
+
+    await client.getByRole('link', { name: 'Activity' }).click()
+    const activity = client.getByTestId('activity')
+    await expect(activity).toContainText('Estate packet issued')
+    await expect(activity).toContainText('Vault updated')
+    await expect(activity).toContainText('Vault created')
   })
 
   test('tenant isolation: another firm domain has its own branding and none of this data', async ({ page }) => {

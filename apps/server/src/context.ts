@@ -84,7 +84,13 @@ export interface AppOptions {
 
 export interface AppContext {
   db: Db
+  /** Estate time: cooling-off, case timestamps, audit. The dev clock moves this one. */
   clock: Clock
+  /**
+   * Session time: idle and absolute session expiry. Kept separate so the dev "+14 days" button
+   * doesn't sign everyone out mid-demo. Tests advance it directly.
+   */
+  sessionClock: Clock
   secrets: PlatformSecrets
   devTools: boolean
   allowedModes: Mode[]
@@ -100,6 +106,7 @@ export async function createContext(opts: AppOptions = {}): Promise<AppContext> 
   return {
     db,
     clock: createClock(),
+    sessionClock: createClock(),
     secrets: loadOrCreateSecrets(opts.dataDir),
     devTools: opts.devTools ?? false,
     allowedModes: opts.allowedModes ?? ['PERSONAL_ONLY', 'LAW_FIRM_WHITE_LABEL'],

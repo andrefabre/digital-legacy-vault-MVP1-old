@@ -69,12 +69,19 @@ the case can request the escrow share.
 ### a) Firm onboarding (already done by the demo seed)
 
 - **Firm:** sign in at http://harbour.localhost:5173 as `admin@harbour.test`.
-  The firm key pair already exists; its custody passphrase is
-  `harbour custody 2026`.
+  The firm key pair already exists, and both the admin and `staff@harbour.test`
+  have been granted access to it. There's no shared passphrase: each firm
+  user's own password unlocks their copy. After a page reload the portal asks
+  for your password again (**Unlock firm access**), because keys live only in
+  memory.
 - To see onboarding from scratch, use **Summit** instead. Open the
   *Firm admin invite for summit* link that `npm run setup` printed (it's also
-  in the mailbox), register, then **Generate firm keys**. You choose the
-  custody passphrase in the browser.
+  in the mailbox), register, then **Generate firm keys**.
+- **Firm users** panel (admins): invite a staff member, then **Grant access**
+  once they've registered. **Deactivate** signs them out everywhere and removes
+  their access. **Firm key → Rotate firm key** issues a new key, reseals every
+  client's Share B, and grants it only to active users. Clients then see a
+  *firm key has changed* notice the next time they unlock.
 - To create another firm: stop `npm run dev`, then run
   `npm run tenant:create -- --slug acme --name "Acme Legal" --admin-email admin@acme.test --primary "#4338ca"`.
 
@@ -102,10 +109,10 @@ the case can request the escrow share.
    cancel this release*. Don't click it on this path.
 5. **Firm admin:** open the case. Enter the Death Certificate and Will
    references, type the executor's device fingerprint (in real life the
-   executor reads it out in person), and tick both attestations. Then enter
-   the custody passphrase and click **Release Share B to executor**. A wrong
-   fingerprint is rejected, which is what stops someone who intercepted the
-   link.
+   executor reads it out in person), and tick both attestations. Then click
+   **Release Share B to executor** (unlock firm access with your password
+   first if asked). A wrong fingerprint is rejected, which is what stops
+   someone who intercepted the link.
 6. **Executor:** within a few seconds the page asks for Share A. Paste it and
    click **Open the asset schedule**. The Digital Asset Discovery Schedule
    appears with **Export CSV** and **Print / save PDF**.
@@ -116,15 +123,21 @@ the case can request the escrow share.
 1. Onboard a second client (Bob) and issue his packet, then open a release
    case and have the executor open the link. Verify the documents and
    release Share B.
-2. **Firm admin:** on the case page, **Request Share C**. Bob is emailed that a
-   14-day cooling-off has started.
-3. **Dev bar:** click **+14 days**. The sweeper releases Share C sealed to the
-   executor's key.
-4. **Executor:** reload the page, then click **Open the asset schedule
+2. **Firm admin:** on the case page, **Request Share C**. It now needs a
+   second person.
+3. **Firm staff** (`staff@harbour.test`): open the same case and click
+   **Approve & start cooling-off**. Bob is emailed that a 14-day cooling-off
+   has started.
+4. **Dev bar:** click **+14 days**. The sweeper releases Share C sealed to the
+   executor's key. (Sessions use a separate clock, so nobody gets signed out.)
+5. **Executor:** reload the page, then click **Open the asset schedule
    (Share B + C)**.
-5. Variation: before step 3, sign in as Bob and click **I'm alive: cancel
-   this release**. After +14 days the executor gets nothing, and the server
-   also stops serving the ciphertext.
+6. Variation, proof of life: before step 4, sign in as Bob. The release goes
+   **on hold** (the firm sees *On hold: owner signed in* and gets an email).
+   Bob can **cancel** it, or **Let it continue**. After +14 days a cancelled or
+   paused case releases nothing.
+7. Bob's **Activity** tab lists every recorded event on his vault, including
+   each time the firm accessed his share.
 
 ### e) Tenant isolation
 

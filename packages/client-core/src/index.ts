@@ -40,6 +40,9 @@ import {
   type AuthResult,
   type ExecutorCaseView,
   type Mode,
+  type MyFirmKeyDTO,
+  type RotationMaterialDTO,
+  type StaffKeyDTO,
   type PublicTenantConfig,
   type VaultDTO,
   type VaultPayload,
@@ -132,7 +135,7 @@ export interface RegisterInput {
   displayName: string
   deviceLabel: string
   inviteCode?: string
-  /** Firm staff accounts have no vault. */
+  /** Firm staff accounts have no vault. Only a fallback: the server reports the invite's role. */
   createVault: boolean
   kdfParams?: KdfParams
   mode: Mode
@@ -153,7 +156,7 @@ function newUuid(): string {
 export async function register(api: Api, input: RegisterInput): Promise<RegisterOutput> {
   const email = input.email.trim().toLowerCase()
   const { clientRegistrationState, registrationRequest } = opaque.client.startRegistration({ password: input.password })
-  const { registrationResponse } = await api.post<{ registrationResponse: string }>('/api/auth/register/start', {
+  const { registrationResponse, role } = await api.post<{ registrationResponse: string; role?: string }>('/api/auth/register/start', {
     email,
     registrationRequest,
     inviteCode: input.inviteCode,
@@ -161,9 +164,17 @@ export async function register(api: Api, input: RegisterInput): Promise<Register
   const { registrationRecord } = opaque.client.finishRegistration({ clientRegistrationState, registrationResponse, password: input.password })
 
   let vaultBody: unknown
+  let staffKey: StaffKeyDTO | undefined
   let vault: UnlockedVault | null = null
   let recoveryKey: string | null = null
-  if (input.createVault) {
+  // The invite decides the role; the server says which one so we prepare the right keys.
+  const createVault = role ? role === 'owner' : input.createVault
+  if (!createVault) {
+    // Firm users get a personal key pair. The firm key is later sealed to its public half.
+    const { tenantId } = await getConfig(api)
+    staffKey = await wrapStaffKey(generateKeyPair(), input.password, tenantId, email, input.kdfParams ?? DEFAULT_KDF_PARAMS)
+  }
+  if (createVault) {
     const params = input.kdfParams ?? DEFAULT_KDF_PARAMS
     const vaultId = newUuid()
     const salt = generateSalt()
@@ -192,6 +203,7 @@ export async function register(api: Api, input: RegisterInput): Promise<Register
     deviceLabel: input.deviceLabel,
     inviteCode: input.inviteCode,
     vault: vaultBody,
+    staffKey,
   })
   api.token = auth.token
   return { auth, vault, recoveryKey }
@@ -288,30 +300,78 @@ export async function rotateRecoveryKey(api: Api, vault: UnlockedVault): Promise
 }
 
 // ---------------------------------------------------------------------------
-// LAW_FIRM_WHITE_LABEL: firm keys
+// LAW_FIRM_WHITE_LABEL: firm users' personal keys and the firm key
+//
+// Each firm user has a personal X25519 key pair whose private half is wrapped
+// under Argon2id(their password), exactly like an owner's master key. The firm
+// private key is sealed to each authorised user's personal public key, so there
+// is no shared custody passphrase, deactivating someone removes their grant, and
+// rotation re-grants only to active users.
 // ---------------------------------------------------------------------------
 
-export async function setupFirmKeys(api: Api, tenantId: string, custodyPassphrase: string, kdfParams: KdfParams = DEFAULT_KDF_PARAMS) {
-  const kp = generateKeyPair()
+async function wrapStaffKey(kp: KeyPair, password: string, tenantId: string, email: string, params: KdfParams): Promise<StaffKeyDTO> {
   const salt = generateSalt()
-  const kek = await deriveMasterKey(custodyPassphrase, salt, kdfParams)
-  const wrappedPrivateKey = encryptBytes(kek, kp.privateKey, aad.firmPrivateKey(tenantId))
+  const kek = await deriveMasterKey(password, salt, params)
+  const wrappedPrivateKey = encryptBytes(kek, kp.privateKey, aad.staffPrivateKey(tenantId, email))
   kek.fill(0)
-  await api.post('/api/firm/keys', { publicKey: toB64(kp.publicKey), wrappedPrivateKey, kdf: { salt: toB64(salt), params: kdfParams } })
-  return kp
+  return { publicKey: toB64(kp.publicKey), wrappedPrivateKey, kdf: { salt: toB64(salt), params } }
 }
 
-export async function unlockFirmKeys(api: Api, tenantId: string, custodyPassphrase: string): Promise<KeyPair> {
-  const k = await api.get<{ publicKey: string | null; wrappedPrivateKey: any; kdf: { salt: string; params: KdfParams } | null }>('/api/firm/keys')
-  if (!k.publicKey || !k.kdf) throw new ApiError(409, 'Firm keys are not set up yet.')
-  const kek = await deriveMasterKey(custodyPassphrase, fromB64(k.kdf.salt), k.kdf.params)
+export interface FirmAccess {
+  /** The signed-in firm user's personal key pair. */
+  personal: KeyPair
+  /** The firm key pair, or null until an admin grants access (or before the firm key exists). */
+  firm: KeyPair | null
+}
+
+/** Unlock the caller's personal key with their password, then open their firm-key grant (if any). */
+export async function unlockFirmAccess(api: Api, password: string, me: { tenantId: string; email: string }): Promise<FirmAccess> {
+  const k = await api.get<MyFirmKeyDTO>('/api/firm/me/key')
+  const kek = await deriveMasterKey(password, fromB64(k.kdf.salt), k.kdf.params)
+  let personal: KeyPair
   try {
-    return { publicKey: fromB64(k.publicKey), privateKey: decryptBytes(kek, k.wrappedPrivateKey, aad.firmPrivateKey(tenantId)) }
+    personal = { publicKey: fromB64(k.publicKey), privateKey: decryptBytes(kek, k.wrappedPrivateKey, aad.staffPrivateKey(me.tenantId, me.email)) }
   } catch {
-    throw new ApiError(401, 'Incorrect firm custody passphrase.')
+    throw new ApiError(401, 'Incorrect password.')
   } finally {
     kek.fill(0)
   }
+  const firm = k.grant ? { publicKey: fromB64(k.grant.firmPublicKey), privateKey: openSealed(personal, k.grant.sealedFirmPrivateKey) } : null
+  return { personal, firm }
+}
+
+/** First firm admin: generate the firm key pair in the browser and grant it to themselves. */
+export async function setupFirmKeys(api: Api, access: FirmAccess): Promise<KeyPair> {
+  const kp = generateKeyPair()
+  await api.post('/api/firm/keys', { publicKey: toB64(kp.publicKey), sealedFirmPrivateKey: sealToPublicKey(access.personal.publicKey, kp.privateKey) })
+  return kp
+}
+
+/** Admin: give a firm user access to the firm key by sealing it to their personal public key. */
+export async function grantFirmKey(api: Api, firm: KeyPair, staff: { userId: string; publicKey: string }) {
+  return api.post(`/api/firm/staff/${staff.userId}/grant`, {
+    firmPublicKey: toB64(firm.publicKey),
+    sealedFirmPrivateKey: sealToPublicKey(staff.publicKey, firm.privateKey),
+  })
+}
+
+/**
+ * Admin: rotate the firm key. Every current Share B is opened with the old key and resealed to the
+ * new one in this browser; the new private key is sealed to each active firm user. Returns the new key.
+ */
+export async function rotateFirmKey(api: Api, oldFirm: KeyPair): Promise<KeyPair> {
+  const m = await api.get<RotationMaterialDTO>('/api/firm/keys/rotation')
+  if (m.currentPublicKey !== toB64(oldFirm.publicKey)) throw new ApiError(409, 'Your unlocked firm key is out of date. Sign in again.')
+  const next = generateKeyPair()
+  const reseals = m.shares.map((s) => {
+    const share = openSealed(oldFirm, s.sealedShareB)
+    const sealedShareB = sealToPublicKey(next.publicKey, share)
+    share.fill(0)
+    return { id: s.id, sealedShareB }
+  })
+  const grants = m.staff.map((u) => ({ userId: u.userId, sealedFirmPrivateKey: sealToPublicKey(u.publicKey, next.privateKey) }))
+  await api.post('/api/firm/keys/rotate', { oldPublicKey: m.currentPublicKey, newPublicKey: toB64(next.publicKey), reseals, grants })
+  return next
 }
 
 // ---------------------------------------------------------------------------
@@ -327,31 +387,82 @@ export interface EstatePacket {
   firmKeyFingerprint: string
 }
 
-export async function issueEstatePacket(api: Api, vault: UnlockedVault, config: PublicTenantConfig): Promise<EstatePacket> {
+export class FirmKeyChangedError extends ApiError {
+  constructor(
+    public pinned: string,
+    public current: string,
+  ) {
+    super(409, `The firm key has changed since you last confirmed it (was ${pinned}, now ${current}).`, 'firm_key_changed')
+    this.name = 'FirmKeyChangedError'
+  }
+}
+
+export type FirmKeyCheck =
+  | { state: 'unpinned'; current: string }
+  | { state: 'match'; current: string; pinnedAt: string }
+  | { state: 'changed'; current: string; pinned: string; pinnedAt: string }
+
+/**
+ * Compare the firm key the server is serving now with the one this owner pinned (trust on first use).
+ * The pin lives inside the encrypted payload, so a server can't change both at once.
+ */
+export function checkFirmKey(payload: VaultPayload, config: PublicTenantConfig): FirmKeyCheck | null {
+  if (!config.firmPublicKey) return null
+  const current = keyFingerprint(config.firmPublicKey)
+  const pin = payload.pinnedFirmKey ?? (payload.estatePacket?.firmKeyFingerprint ? { fingerprint: payload.estatePacket.firmKeyFingerprint, pinnedAt: payload.estatePacket.issuedAt } : null)
+  if (!pin) return { state: 'unpinned', current }
+  if (pin.fingerprint === current) return { state: 'match', current, pinnedAt: pin.pinnedAt }
+  return { state: 'changed', current, pinned: pin.fingerprint, pinnedAt: pin.pinnedAt }
+}
+
+/** Accept (pin) the firm key currently served. */
+export async function pinFirmKey(api: Api, vault: UnlockedVault, config: PublicTenantConfig): Promise<UnlockedVault> {
+  if (!config.firmPublicKey) return vault
+  return saveVault(api, vault, { ...vault.payload, pinnedFirmKey: { fingerprint: keyFingerprint(config.firmPublicKey), pinnedAt: new Date().toISOString() } })
+}
+
+export async function issueEstatePacket(
+  api: Api,
+  vault: UnlockedVault,
+  config: PublicTenantConfig,
+  opts: { acceptChangedFirmKey?: boolean } = {},
+): Promise<EstatePacket> {
   const sdk = createCryptoSdk(config.mode)
   if (!config.firmPublicKey) throw new ApiError(409, `${config.name} has not finished setting up its firm keys yet.`)
+  const check = checkFirmKey(vault.payload, config)
+  if (check?.state === 'changed' && !opts.acceptChangedFirmKey) throw new FirmKeyChangedError(check.pinned, check.current)
   const shareSetId = randomId(12)
   const { shareA, shareB, shareC } = await sdk.splitVaultKey(vault.vek, shareSetId)
   const res = await api.post<{ issuedAt: string }>('/api/vault/packet', {
     shareSetId,
     sealedShareB: sdk.encryptShareForTenant(config.firmPublicKey, shareB),
     sealedShareC: sdk.encryptShareForTenant(config.platformEscrowPublicKey, shareC),
+    firmPublicKey: config.firmPublicKey,
   })
   return { shareSetId, shareA, issuedAt: res.issuedAt, firmKeyFingerprint: keyFingerprint(config.firmPublicKey) }
 }
 
 /** Issue a packet and keep a copy of Share A inside the encrypted payload so the owner can reprint it. */
-export async function issueAndStorePacket(api: Api, vault: UnlockedVault, config: PublicTenantConfig): Promise<UnlockedVault> {
-  const packet = await issueEstatePacket(api, vault, config)
-  const saved = await saveVault(api, vault, { ...vault.payload, estatePacket: packet })
+export async function issueAndStorePacket(
+  api: Api,
+  vault: UnlockedVault,
+  config: PublicTenantConfig,
+  opts: { acceptChangedFirmKey?: boolean } = {},
+): Promise<UnlockedVault> {
+  const packet = await issueEstatePacket(api, vault, config, opts)
+  const saved = await saveVault(api, vault, {
+    ...vault.payload,
+    estatePacket: packet,
+    pinnedFirmKey: { fingerprint: packet.firmKeyFingerprint, pinnedAt: packet.issuedAt },
+  })
   return refreshVault(api, saved)
 }
 
 /** Firm staff: open Share B with the firm key and reseal it to the executor's ephemeral key. */
 export async function releaseShareB(api: Api, caseId: string, firmKeys: KeyPair) {
-  const detail = await api.get<{ executorPublicKey: string | null; sealedShareB: string | null }>(`/api/firm/release-cases/${caseId}`)
+  const detail = await api.get<{ executorPublicKey: string | null; sealedShareB: string; firmPublicKey: string }>(`/api/firm/release-cases/${caseId}/share-b`)
   if (!detail.executorPublicKey) throw new ApiError(409, 'The executor has not opened their recovery link yet.')
-  if (!detail.sealedShareB) throw new ApiError(409, 'No estate packet on file for this client.')
+  if (detail.firmPublicKey !== toB64(firmKeys.publicKey)) throw new ApiError(409, 'This share is sealed to a different firm key. Sign in again to load the current key.')
   const shareB = openSealed(firmKeys, detail.sealedShareB)
   const shareBForExecutor = sealToPublicKey(detail.executorPublicKey, shareB)
   shareB.fill(0)

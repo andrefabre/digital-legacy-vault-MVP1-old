@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
-import { keyFingerprint, releaseShareB, setupFirmKeys, unlockFirmKeys } from '@vault/client-core'
-import { COOLING_OFF_DAYS, type AuditEntryDTO, type AuditVerifyDTO, type FirmClientDTO, type InviteDTO, type ReleaseCaseDTO } from '@vault/shared'
+import { grantFirmKey, keyFingerprint, releaseShareB, rotateFirmKey, setupFirmKeys, unlockFirmAccess } from '@vault/client-core'
+import {
+  COOLING_OFF_DAYS,
+  auditLabel,
+  type AuditEntryDTO,
+  type AuditVerifyDTO,
+  type FirmClientDTO,
+  type FirmKeyHistoryDTO,
+  type InviteDTO,
+  type ReleaseCaseDTO,
+  type StaffDTO,
+} from '@vault/shared'
 import { Alert, CaseBadge, Field, VaultBadge, fmtDate, useAction } from '../components/ui'
-import { api, kdfParams, useSession } from '../lib/session'
+import { api, useSession } from '../lib/session'
 
 // ---------------------------------------------------------------------------
 // Firm dashboard
@@ -39,12 +49,8 @@ export function FirmHome() {
           end-to-end encrypted and the firm holds just one share of each key, which on its own reveals nothing.
         </p>
       </div>
+      <FirmAccessBar />
       {!config!.firmKeysConfigured && <FirmKeySetup />}
-      {config!.firmPublicKey && (
-        <p className="small muted" data-testid="firm-key-fingerprint">
-          Firm key fingerprint: <span className="mono">{keyFingerprint(config!.firmPublicKey)}</span>. It should match the fingerprint printed on clients' estate packets.
-        </p>
-      )}
       <div className="grid grid-3">
         <div className="card">
           <div className="muted small">Clients</div>
@@ -62,48 +68,239 @@ export function FirmHome() {
       <ClientsTable clients={clients} cases={cases} onChange={load} />
       <ReleaseCasesTable cases={cases} />
       <InvitePanel invites={invites} onChange={load} isAdmin={user.role === 'firm_admin'} />
+      <StaffPanel />
+      {config!.firmPublicKey && <FirmKeyPanel />}
       <AuditPanel />
     </div>
   )
 }
 
+/**
+ * Firm users unlock their personal key with their password (at sign-in, or here after a reload).
+ * Through it they open their grant of the firm key. Both stay in memory only.
+ */
+export function FirmAccessBar() {
+  const { user, config, firmAccess, setFirmAccess } = useSession()
+  const [password, setPassword] = useState('')
+  const { busy, error, run } = useAction()
+  if (firmAccess) {
+    if (!config!.firmKeysConfigured) return null
+    return firmAccess.firm ? (
+      <p className="small muted" data-testid="firm-access-ok">
+        🔓 Firm key unlocked in this browser for this session.
+      </p>
+    ) : (
+      <Alert kind="warn">
+        <span data-testid="firm-access-pending">You don't have access to the firm key yet.</span> A firm admin needs to grant it (Firm users → Grant access) before you can
+        release shares.
+      </Alert>
+    )
+  }
+  return (
+    <form
+      className="card row"
+      style={{ alignItems: 'flex-end' }}
+      data-testid="firm-unlock"
+      onSubmit={(e) => {
+        e.preventDefault()
+        run(async () => {
+          setFirmAccess(await unlockFirmAccess(api, password, user!))
+          setPassword('')
+        })
+      }}
+    >
+      <div style={{ flex: 1, minWidth: 220 }}>
+        <Field label="Unlock firm access" help="Your password decrypts your personal key in this browser. Needed to release shares or manage the firm key.">
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required name="unlockPassword" autoComplete="current-password" />
+        </Field>
+        {error && <Alert kind="error">{error}</Alert>}
+      </div>
+      <div className="field">
+        <button className="btn" disabled={busy}>
+          {busy ? 'Unlocking…' : 'Unlock'}
+        </button>
+      </div>
+    </form>
+  )
+}
+
 function FirmKeySetup() {
-  const { user, config, reloadConfig } = useSession()
-  const [pass, setPass] = useState('')
-  const [confirm, setConfirm] = useState('')
-  const { busy, error, setError, run } = useAction()
+  const { user, firmAccess, setFirmAccess, reloadConfig } = useSession()
+  const { busy, error, run } = useAction()
   if (user!.role !== 'firm_admin') return <Alert kind="warn">Your firm admin hasn't generated the firm key pair yet. Clients can't issue estate packets until they do.</Alert>
   return (
     <div className="card" data-testid="firm-key-setup">
       <h2>Set up the firm key pair</h2>
       <p className="muted small">
-        A new X25519 key pair is generated <strong>in this browser</strong>. The public key is used to encrypt each client's Share B. The private key is encrypted
-        under a <strong>custody passphrase</strong> before it is stored, so staff need the passphrase to release a share. Keep the passphrase in the firm's safe.
+        A new X25519 key pair is generated <strong>in this browser</strong>. Clients seal their Share B to its public key. The private key is sealed to{' '}
+        <strong>your personal key</strong> (which only your password unlocks) and, when you grant access, to each colleague's. There is no shared passphrase to
+        leak, and access can be removed person by person.
       </p>
       {error && <Alert kind="error">{error}</Alert>}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (pass.length < 12) return setError('Use at least 12 characters.')
-          if (pass !== confirm) return setError('Passphrases do not match.')
+      <button
+        className="btn"
+        disabled={busy || !firmAccess}
+        onClick={() =>
           run(async () => {
-            await setupFirmKeys(api, config!.tenantId, pass, kdfParams)
+            const firm = await setupFirmKeys(api, firmAccess!)
+            setFirmAccess({ ...firmAccess!, firm })
             await reloadConfig()
           })
-        }}
+        }
       >
-        <div className="grid grid-2">
-          <Field label="Custody passphrase">
-            <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} name="custody" autoComplete="new-password" />
-          </Field>
-          <Field label="Confirm passphrase">
-            <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} name="custodyConfirm" autoComplete="new-password" />
-          </Field>
-        </div>
-        <button className="btn" disabled={busy}>
-          {busy ? 'Generating…' : 'Generate firm keys'}
-        </button>
-      </form>
+        {busy ? 'Generating…' : 'Generate firm keys'}
+      </button>
+      {!firmAccess && <p className="small muted">Unlock firm access above first.</p>}
+    </div>
+  )
+}
+
+function StaffPanel() {
+  const { user, firmAccess } = useSession()
+  const [staff, setStaff] = useState<StaffDTO[]>([])
+  const [notice, setNotice] = useState<string | null>(null)
+  const { busy, error, run } = useAction()
+  const isAdmin = user!.role === 'firm_admin'
+  const load = useCallback(() => api.get<{ staff: StaffDTO[] }>('/api/firm/staff').then((r) => setStaff(r.staff)), [])
+  useEffect(() => {
+    load().catch(() => {})
+  }, [load])
+  return (
+    <div className="card" data-testid="staff-panel">
+      <h2>Firm users</h2>
+      {error && <Alert kind="error">{error}</Alert>}
+      {notice && <Alert kind="warn">{notice}</Alert>}
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Role</th>
+              <th>Firm key</th>
+              <th>Last seen</th>
+              {isAdmin && <th />}
+            </tr>
+          </thead>
+          <tbody>
+            {staff.map((u) => (
+              <tr key={u.userId} data-testid="staff-row" className={u.deactivatedAt ? 'muted' : ''}>
+                <td>
+                  <strong>{u.displayName}</strong>
+                  <div className="small muted">{u.email}</div>
+                </td>
+                <td>
+                  <span className="badge">{u.role === 'firm_admin' ? 'admin' : 'staff'}</span>
+                </td>
+                <td>
+                  {u.deactivatedAt ? (
+                    <span className="badge danger">Deactivated {fmtDate(u.deactivatedAt)}</span>
+                  ) : u.hasFirmKeyAccess ? (
+                    <span className="badge ok">Has access</span>
+                  ) : (
+                    <span className="badge warn">No access</span>
+                  )}
+                </td>
+                <td className="small">{fmtDate(u.lastSeenAt, true)}</td>
+                {isAdmin && (
+                  <td className="row" style={{ justifyContent: 'flex-end' }}>
+                    {!u.deactivatedAt && !u.hasFirmKeyAccess && u.publicKey && (
+                      <button
+                        className="btn sm"
+                        disabled={busy || !firmAccess?.firm}
+                        title={firmAccess?.firm ? '' : 'Unlock firm access first'}
+                        onClick={() =>
+                          run(async () => {
+                            await grantFirmKey(api, firmAccess!.firm!, { userId: u.userId, publicKey: u.publicKey! })
+                            await load()
+                          })
+                        }
+                      >
+                        Grant access
+                      </button>
+                    )}
+                    {u.userId !== user!.id &&
+                      (u.deactivatedAt ? (
+                        <button className="btn ghost sm" disabled={busy} onClick={() => run(async () => (await api.post(`/api/firm/staff/${u.userId}/reactivate`), await load()))}>
+                          Reactivate
+                        </button>
+                      ) : (
+                        <button
+                          className="btn ghost sm"
+                          disabled={busy}
+                          onClick={() =>
+                            run(async () => {
+                              if (!confirm(`Deactivate ${u.displayName}? They are signed out everywhere and lose access to the firm key.`)) return
+                              await api.post(`/api/firm/staff/${u.userId}/deactivate`)
+                              setNotice(`${u.displayName} was deactivated. If they could have copied the firm key, rotate it below so their copy stops working.`)
+                              await load()
+                            })
+                          }
+                        >
+                          Deactivate
+                        </button>
+                      ))}
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+function FirmKeyPanel() {
+  const { user, config, firmAccess, setFirmAccess, reloadConfig } = useSession()
+  const [history, setHistory] = useState<FirmKeyHistoryDTO[]>([])
+  const { busy, error, run } = useAction()
+  const [done, setDone] = useState<string | null>(null)
+  const load = useCallback(() => api.get<{ history: FirmKeyHistoryDTO[] }>('/api/firm/keys').then((r) => setHistory(r.history)), [])
+  useEffect(() => {
+    load().catch(() => {})
+  }, [load, config?.firmPublicKey])
+  return (
+    <div className="card">
+      <h2>Firm key</h2>
+      <p className="small muted" data-testid="firm-key-fingerprint">
+        Current fingerprint: <span className="mono">{keyFingerprint(config!.firmPublicKey!)}</span>. It should match the fingerprint printed on clients' estate packets.
+      </p>
+      {done && <Alert kind="ok">{done}</Alert>}
+      {error && <Alert kind="error">{error}</Alert>}
+      {history.length > 1 && (
+        <ul className="small muted">
+          {history.map((h) => (
+            <li key={h.fingerprint}>
+              <span className="mono">{h.fingerprint}</span>: created {fmtDate(h.createdAt)}
+              {h.retiredAt ? `, retired ${fmtDate(h.retiredAt)}` : ' (current)'}
+            </li>
+          ))}
+        </ul>
+      )}
+      {user!.role === 'firm_admin' && (
+        <>
+          <p className="small muted">
+            Rotating generates a new key pair in this browser, reseals every client's Share B to it, and grants it only to active firm users. Clients' printed packets
+            keep working. Clients see a notice that the firm key changed.
+          </p>
+          <button
+            className="btn secondary"
+            data-testid="rotate-firm-key"
+            disabled={busy || !firmAccess?.firm}
+            onClick={() =>
+              run(async () => {
+                if (!confirm('Rotate the firm key now?')) return
+                const firm = await rotateFirmKey(api, firmAccess!.firm!)
+                setFirmAccess({ ...firmAccess!, firm })
+                await reloadConfig()
+                setDone(`Rotated. New fingerprint: ${keyFingerprint(firm.publicKey)}.`)
+              })
+            }
+          >
+            {busy ? 'Rotating…' : 'Rotate firm key'}
+          </button>
+        </>
+      )}
     </div>
   )
 }
@@ -371,7 +568,7 @@ function AuditTable({ entries }: { entries: AuditEntryDTO[] }) {
               <td>{e.seq}</td>
               <td className="small">{fmtDate(e.at, true)}</td>
               <td className="small">{e.actor}</td>
-              <td>{e.action.replace(/_/g, ' ')}</td>
+              <td>{auditLabel(e.action)}</td>
               <td className="mono small">{e.hash.slice(0, 12)}…</td>
             </tr>
           ))}
@@ -388,20 +585,18 @@ function AuditTable({ entries }: { entries: AuditEntryDTO[] }) {
 interface CaseDetail {
   case: ReleaseCaseDTO
   executorPublicKey: string | null
-  sealedShareB: string | null
   audit: AuditEntryDTO[]
 }
 
 export function FirmCase() {
   const { id } = useParams()
-  const { config } = useSession()
+  const { user, firmAccess } = useSession()
   const [detail, setDetail] = useState<CaseDetail | null>(null)
   const [dc, setDc] = useState('')
   const [will, setWill] = useState('')
   const [dcSighted, setDcSighted] = useState(false)
   const [willOk, setWillOk] = useState(false)
   const [fingerprint, setFingerprint] = useState('')
-  const [custody, setCustody] = useState('')
   const [reason, setReason] = useState('')
   const { busy, error, run } = useAction()
   const load = useCallback(() => api.get<CaseDetail>(`/api/firm/release-cases/${id}`).then(setDetail), [id])
@@ -429,6 +624,12 @@ export function FirmCase() {
       </div>
       {error && <Alert kind="error">{error}</Alert>}
       {c.status === 'cancelled' && <Alert kind="error">Cancelled {fmtDate(c.cancelledAt, true)}: {c.cancelReason}</Alert>}
+      {c.status === 'cooling_off_paused' && (
+        <Alert kind="error">
+          <strong>On hold since {fmtDate(c.coolingOffPausedAt, true)}: the client signed in during the cooling-off.</strong> Contact them. Only they can let it continue. If
+          someone else used their password, cancel this case and open a new one.
+        </Alert>
+      )}
       <div className="grid grid-2">
         <div className="card">
           <h2>Progress</h2>
@@ -448,7 +649,19 @@ export function FirmCase() {
                 <br />
               </>
             )}
-            {c.shareCRequestedAt && <>Escrow (Share C) requested {fmtDate(c.shareCRequestedAt, true)}; cooling-off ends {fmtDate(c.coolingOffEndsAt, true)}{c.shareCReleasedAt && `; released ${fmtDate(c.shareCReleasedAt, true)}`}</>}
+            {c.createdBy && <>Opened by {c.createdBy}<br /></>}
+            {c.shareCRequestedAt && (
+              <>
+                Escrow (Share C) requested by {c.shareCRequestedBy} on {fmtDate(c.shareCRequestedAt, true)} ({c.shareCReason})
+                <br />
+              </>
+            )}
+            {c.shareCApprovedAt && (
+              <>
+                Approved by {c.shareCApprovedBy} on {fmtDate(c.shareCApprovedAt, true)}; cooling-off ends {fmtDate(c.coolingOffEndsAt, true)}
+                {c.shareCReleasedAt && `; released ${fmtDate(c.shareCReleasedAt, true)}`}
+              </>
+            )}
           </p>
         </div>
 
@@ -489,32 +702,24 @@ export function FirmCase() {
               </form>
             )}
             {c.verifiedAt && !c.shareBReleasedAt && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  run(async () => {
-                    const keys = await unlockFirmKeys(api, config!.tenantId, custody)
-                    try {
-                      await releaseShareB(api, c.id, keys)
-                    } finally {
-                      keys.privateKey.fill(0)
-                    }
-                    setCustody('')
-                    await load()
-                  })
-                }}
-              >
+              <div>
                 <h2>2. Release the firm's share (Share B)</h2>
-                <p className="small muted">The firm private key is decrypted in this browser with the custody passphrase, opens Share B, and reseals it to the executor's device key. The server never sees it in the clear.</p>
-                <Field label="Firm custody passphrase">
-                  <input type="password" value={custody} onChange={(e) => setCustody(e.target.value)} required name="custodyPass" autoComplete="off" />
-                </Field>
-                <button className="btn" disabled={busy}>
-                  {busy ? 'Releasing…' : 'Release Share B to executor'}
-                </button>
-              </form>
+                <p className="small muted">
+                  The firm key, unlocked in this browser with your password, opens Share B and reseals it to the executor's device key. The server never sees it in the
+                  clear.
+                </p>
+                {!firmAccess ? (
+                  <FirmAccessBar />
+                ) : !firmAccess.firm ? (
+                  <Alert kind="warn">You don't have access to the firm key. Ask a firm admin to grant it.</Alert>
+                ) : (
+                  <button className="btn" disabled={busy} onClick={() => run(async () => (await releaseShareB(api, c.id, firmAccess.firm!), await load()))}>
+                    {busy ? 'Releasing…' : 'Release Share B to executor'}
+                  </button>
+                )}
+              </div>
             )}
-            {c.verifiedAt && !c.shareCRequestedAt && (
+            {c.verifiedAt && !c.shareCRequestedAt && user!.role === 'firm_admin' && c.createdBy !== user!.email && (
               <form
                 onSubmit={(e) => {
                   e.preventDefault()
@@ -525,15 +730,36 @@ export function FirmCase() {
                 }}
               >
                 <h3>Packet lost? Request the escrow share (Share C)</h3>
-                <p className="small muted">Starts a {COOLING_OFF_DAYS}-day cooling-off. The client is alerted and can cancel. Afterwards the platform releases Share C to the executor, who combines it with Share B.</p>
+                <p className="small muted">
+                  A second firm user must approve. Then a {COOLING_OFF_DAYS}-day cooling-off starts: the client is alerted, and signing in puts it on hold. Afterwards the
+                  platform releases Share C to the executor, who combines it with Share B.
+                </p>
                 <Field label="Reason">
                   <input value={reason} onChange={(e) => setReason(e.target.value)} name="shareCReason" placeholder="Estate Recovery Packet not found" />
                 </Field>
                 <button className="btn secondary" disabled={busy}>
-                  Request Share C (start cooling-off)
+                  Request Share C
                 </button>
               </form>
             )}
+            {c.status === 'share_c_pending_approval' &&
+              (c.shareCRequestedBy === user!.email ? (
+                <Alert kind="info">Waiting for a second firm user to approve your escrow request.</Alert>
+              ) : (
+                <div>
+                  <h3>Approve the escrow request</h3>
+                  <p className="small muted">
+                    {c.shareCRequestedBy} asked for Share C: <em>{c.shareCReason}</em>. Approving starts the {COOLING_OFF_DAYS}-day cooling-off and alerts the client.
+                  </p>
+                  <button
+                    className="btn secondary"
+                    disabled={busy}
+                    onClick={() => run(async () => (await api.post(`/api/firm/release-cases/${c.id}/approve-share-c`), await load()))}
+                  >
+                    Approve &amp; start cooling-off
+                  </button>
+                </div>
+              ))}
             <button
               className="btn ghost"
               onClick={() =>

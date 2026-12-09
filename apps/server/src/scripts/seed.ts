@@ -12,19 +12,20 @@ import { join } from 'node:path'
 import {
   Api,
   getConfig,
+  grantFirmKey,
   issueAndStorePacket,
   ready,
   register,
   saveVault,
   setupFirmKeys,
+  unlockFirmAccess,
 } from '@vault/client-core'
-import type { Asset, VaultPayload } from '@vault/shared'
+import type { Asset, StaffDTO, VaultPayload } from '@vault/shared'
 import { createApp } from '../app.ts'
 import { onboardFirm, PERSONAL_TENANT, upsertTenant } from '../tenants.ts'
 import { dataDir, flag, openContext } from './common.ts'
 
 const DEMO_PASSWORD = 'demo password 123'
-const CUSTODY_PASSPHRASE = 'harbour custody 2026'
 
 await ready()
 const ctx = await openContext()
@@ -135,9 +136,12 @@ if (flag('demo')) {
     const admin = client('harbour.localhost')
     const cfg = await getConfig(admin)
     await register(admin, { email: 'admin@harbour.test', password: DEMO_PASSWORD, displayName: 'Hana Harbour', deviceLabel: 'Seed script', inviteCode: invites.harbour.code, createVault: false, mode: 'LAW_FIRM_WHITE_LABEL' })
-    await setupFirmKeys(admin, cfg.tenantId, CUSTODY_PASSPHRASE)
+    const firmKey = await setupFirmKeys(admin, await unlockFirmAccess(admin, DEMO_PASSWORD, { tenantId: cfg.tenantId, email: 'admin@harbour.test' }))
     const { code: staffCode } = await admin.post<{ code: string }>('/api/firm/invites', { email: 'staff@harbour.test', displayName: 'Sol Staff', role: 'firm_staff' })
     await register(client('harbour.localhost'), { email: 'staff@harbour.test', password: DEMO_PASSWORD, displayName: 'Sol Staff', deviceLabel: 'Seed script', inviteCode: staffCode, createVault: false, mode: 'LAW_FIRM_WHITE_LABEL' })
+    const { staff } = await admin.get<{ staff: StaffDTO[] }>('/api/firm/staff')
+    const sol = staff.find((u) => u.email === 'staff@harbour.test')!
+    await grantFirmKey(admin, firmKey, { userId: sol.userId, publicKey: sol.publicKey! })
     const { code: clientCode } = await admin.post<{ code: string }>('/api/firm/invites', { email: 'alice@client.test', displayName: 'Alice Client', role: 'owner' })
     const alice = client('harbour.localhost')
     const reg = await register(alice, { email: 'alice@client.test', password: DEMO_PASSWORD, displayName: 'Alice Client', deviceLabel: 'Seed script', inviteCode: clientCode, createVault: true, mode: 'LAW_FIRM_WHITE_LABEL' })
@@ -150,7 +154,7 @@ if (flag('demo')) {
     const { link: bobLink } = await admin.post<{ link: string }>('/api/firm/invites', { email: 'bob@client.test', displayName: 'Bob Client', role: 'owner' })
     out.push(
       `LAW FIRM  http://harbour.localhost:5173`,
-      `          firm admin  admin@harbour.test / ${DEMO_PASSWORD}   (custody passphrase: ${CUSTODY_PASSPHRASE})`,
+      `          firm admin  admin@harbour.test / ${DEMO_PASSWORD}`,
       `          firm staff  staff@harbour.test / ${DEMO_PASSWORD}`,
       `          client      alice@client.test / ${DEMO_PASSWORD}  (estate packet issued; recovery key: ${reg.recoveryKey})`,
       `          Alice's Share A (normally printed in the packet): ${shareFile}`,
