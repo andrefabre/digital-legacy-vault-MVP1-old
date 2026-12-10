@@ -7,6 +7,7 @@
  * client-side keys) against an in-process copy of the API. Stop the dev
  * server first.
  */
+import './demo-env.ts'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -22,7 +23,8 @@ import {
 } from '@vault/client-core'
 import type { Asset, StaffDTO, VaultPayload } from '@vault/shared'
 import { createApp } from '../app.ts'
-import { onboardFirm, PERSONAL_TENANT, upsertTenant } from '../tenants.ts'
+import { linkFor } from '../context.ts'
+import { domainFor, onboardFirm, PERSONAL_TENANT, upsertTenant } from '../tenants.ts'
 import { dataDir, flag, openContext } from './common.ts'
 
 const DEMO_PASSWORD = 'demo password 123'
@@ -47,7 +49,7 @@ for (const f of firms) {
   }
   const { invite } = await onboardFirm(ctx, {
     slug: f.slug,
-    domain: `${f.slug}.localhost`,
+    domain: domainFor(f.slug),
     mode: 'LAW_FIRM_WHITE_LABEL',
     name: f.name,
     theme: { primary: f.primary, accent: f.accent, logoText: f.name, tagline: f.tagline },
@@ -122,29 +124,29 @@ if (flag('demo')) {
   const out: string[] = []
   // Personal demo
   try {
-    const api = client('localhost')
+    const api = client(domainFor('personal'))
     const r = await register(api, { email: 'demo@personal.test', password: DEMO_PASSWORD, displayName: 'Dana Demo', deviceLabel: 'Seed script', createVault: true, mode: 'PERSONAL_ONLY' })
     const payload: VaultPayload = { ...r.vault!.payload, assets: sampleAssets() }
     await saveVault(api, r.vault!, payload)
-    out.push(`PERSONAL  http://localhost:5173  demo@personal.test / ${DEMO_PASSWORD}`, `          recovery key: ${r.recoveryKey}`)
+    out.push(`PERSONAL  ${linkFor(ctx, domainFor('personal'), '')}  demo@personal.test / ${DEMO_PASSWORD}`, `          recovery key: ${r.recoveryKey}`)
   } catch (e) {
     out.push(`PERSONAL  demo@personal.test already exists (${(e as Error).message})`)
   }
 
   // Harbour demo: admin + firm keys + client with packet
   if (invites.harbour) {
-    const admin = client('harbour.localhost')
+    const admin = client(domainFor('harbour'))
     const cfg = await getConfig(admin)
     await register(admin, { email: 'admin@harbour.test', password: DEMO_PASSWORD, displayName: 'Hana Harbour', deviceLabel: 'Seed script', inviteCode: invites.harbour.code, createVault: false, mode: 'LAW_FIRM_WHITE_LABEL' })
     const firmKey = await setupFirmKeys(admin, await unlockFirmAccess(admin, DEMO_PASSWORD, { tenantId: cfg.tenantId, email: 'admin@harbour.test' }))
     const { code: staffCode } = await admin.post<{ code: string }>('/api/firm/invites', { email: 'staff@harbour.test', displayName: 'Sol Staff', role: 'firm_staff' })
-    await register(client('harbour.localhost'), { email: 'staff@harbour.test', password: DEMO_PASSWORD, displayName: 'Sol Staff', deviceLabel: 'Seed script', inviteCode: staffCode, createVault: false, mode: 'LAW_FIRM_WHITE_LABEL' })
+    await register(client(domainFor('harbour')), { email: 'staff@harbour.test', password: DEMO_PASSWORD, displayName: 'Sol Staff', deviceLabel: 'Seed script', inviteCode: staffCode, createVault: false, mode: 'LAW_FIRM_WHITE_LABEL' })
     const { staff } = await admin.get<{ staff: StaffDTO[] }>('/api/firm/staff')
     const sol = staff.find((u) => u.email === 'staff@harbour.test')!
     // The seed plays both people, so it reads Sol's fingerprint directly; in real life Sol reads it out.
     await grantFirmKey(admin, firmKey, { userId: sol.userId, publicKey: sol.publicKey! }, sol.publicKeyFingerprint!)
     const { code: clientCode } = await admin.post<{ code: string }>('/api/firm/invites', { email: 'alice@client.test', displayName: 'Alice Client', role: 'owner' })
-    const alice = client('harbour.localhost')
+    const alice = client(domainFor('harbour'))
     const reg = await register(alice, { email: 'alice@client.test', password: DEMO_PASSWORD, displayName: 'Alice Client', deviceLabel: 'Seed script', inviteCode: clientCode, createVault: true, mode: 'LAW_FIRM_WHITE_LABEL' })
     const vault = await saveVault(alice, reg.vault!, { ...reg.vault!.payload, assets: sampleAssets() })
     const issued = await issueAndStorePacket(alice, vault, await getConfig(alice))
@@ -154,7 +156,7 @@ if (flag('demo')) {
     // A second, packet-less client, so the "invite → onboard" path can be tried by hand.
     const { link: bobLink } = await admin.post<{ link: string }>('/api/firm/invites', { email: 'bob@client.test', displayName: 'Bob Client', role: 'owner' })
     out.push(
-      `LAW FIRM  http://harbour.localhost:5173`,
+      `LAW FIRM  ${linkFor(ctx, domainFor('harbour'), '')}`,
       `          firm admin  admin@harbour.test / ${DEMO_PASSWORD}`,
       `          firm staff  staff@harbour.test / ${DEMO_PASSWORD}`,
       `          client      alice@client.test / ${DEMO_PASSWORD}  (estate packet issued; recovery key: ${reg.recoveryKey})`,
@@ -162,12 +164,22 @@ if (flag('demo')) {
       `          uninvited client to try onboarding: ${bobLink}`,
     )
   }
+
+  // Summit: claim its admin invite too. On the shared hosted demo every tester can read the
+  // on-screen mailbox, so an unclaimed firm-admin invite would let anyone become that firm's admin.
+  if (invites.summit) {
+    const summit = client(domainFor('summit'))
+    const cfg = await getConfig(summit)
+    await register(summit, { email: 'admin@summit.test', password: DEMO_PASSWORD, displayName: 'Sam Summit', deviceLabel: 'Seed script', inviteCode: invites.summit.code, createVault: false, mode: 'LAW_FIRM_WHITE_LABEL' })
+    await setupFirmKeys(summit, await unlockFirmAccess(summit, DEMO_PASSWORD, { tenantId: cfg.tenantId, email: 'admin@summit.test' }))
+    out.push(`LAW FIRM  ${linkFor(ctx, domainFor('summit'), '')}`, `          firm admin  admin@summit.test / ${DEMO_PASSWORD}`)
+  }
   console.log('\nDemo accounts\n' + out.join('\n'))
 }
 
 for (const [slug, inv] of Object.entries(invites)) {
-  if (flag('demo') && slug === 'harbour') continue
+  if (flag('demo') && (slug === 'harbour' || slug === 'summit')) continue
   console.log(`\nFirm admin invite for ${slug}: ${inv.link}`)
 }
-console.log('\nAll outgoing "emails" (invites, alerts) are in the dev mailbox: http://localhost:5173/dev/mailbox\n')
+console.log(`\nAll outgoing "emails" (invites, alerts) are in the on-screen mailbox: ${linkFor(ctx, domainFor('personal'), '/dev/mailbox')}\n`)
 await ctx.db.close()

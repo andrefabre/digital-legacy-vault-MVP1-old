@@ -6,32 +6,61 @@ import { sweepAllTenants } from './release.ts'
 import { sweepReviewReminders } from './reminders.ts'
 import { PERSONAL_TENANT, upsertTenant } from './tenants.ts'
 
-const port = Number(process.env.PORT ?? 8787)
-const dataDir = resolve(process.env.DATA_DIR ?? '.data')
-// Opt-in only: `npm run dev` passes --dev-tools. Never enable in a deployed environment.
-const devTools = process.env.DEV_TOOLS === '1' || process.argv.includes('--dev-tools')
+const env = process.env
+const port = Number(env.PORT ?? 8787)
+const dataDir = resolve(env.DATA_DIR ?? '.data')
+// Hosted demo (Render + Neon): DATABASE_URL set. See docs/hosted-demo.md.
+const databaseUrl = env.DATABASE_URL || undefined
+const hosted = !!databaseUrl
+const demoAccessCode = env.DEMO_ACCESS_CODE?.trim() || undefined
+// Opt-in only: `npm run dev` passes --dev-tools. In a hosted deployment they're only allowed behind the
+// private-demo access gate.
+const devTools = env.DEV_TOOLS === '1' || process.argv.includes('--dev-tools')
 
-const publicOrigin = process.env.PUBLIC_ORIGIN ?? 'http://{domain}:5173'
-// Passkeys and session tokens rely on HTTPS outside local development. Refuse a plain-http origin
-// unless it is localhost or dev tools are on.
-if (!devTools && !/^https:\/\//.test(publicOrigin) && !/^http:\/\/(\{domain\}|[^/]*localhost)(:\d+)?$/.test(publicOrigin.replace(/^http:\/\/\{domain\}$/, ''))) {
-  console.error(`PUBLIC_ORIGIN must be https:// in a deployed environment (got ${publicOrigin}).`)
+function refuse(message: string): never {
+  console.error(message)
   process.exit(1)
+}
+
+const publicOrigin = env.PUBLIC_ORIGIN ?? 'http://{domain}:5173'
+// Passkeys and session tokens rely on HTTPS outside local development. Refuse a plain-http origin
+// unless it is localhost (or local dev tools are on).
+const localOrigin = /^http:\/\/(\{domain\}|[^/]*localhost)(:\d+)?$/.test(publicOrigin.replace(/^http:\/\/\{domain\}$/, ''))
+if (!/^https:\/\//.test(publicOrigin) && !localOrigin && (hosted || !devTools)) {
+  refuse(`PUBLIC_ORIGIN must be https:// in a deployed environment (got ${publicOrigin}).`)
+}
+if (hosted && devTools && !demoAccessCode) {
+  refuse('DEV_TOOLS=1 on a hosted deployment exposes the mailbox and clock. Set DEMO_ACCESS_CODE so only people with the link can reach them.')
+}
+if (demoAccessCode && demoAccessCode.length < 12) refuse('DEMO_ACCESS_CODE must be at least 12 characters.')
+if (hosted) {
+  const base = (env.DEMO_BASE_DOMAIN ?? '').toLowerCase()
+  if (!base.includes('.') || base.endsWith('localhost')) refuse('Set DEMO_BASE_DOMAIN to the demo domain, e.g. demo.example.com (a subdomain used only for this demo).')
+  if (env.DEMO_COOKIE_DOMAIN && env.DEMO_COOKIE_DOMAIN.toLowerCase() !== base) {
+    refuse('DEMO_COOKIE_DOMAIN must equal DEMO_BASE_DOMAIN, so the access cookie only reaches the demo sites.')
+  }
 }
 
 const ctx = await createContext({
   dataDir,
+  databaseUrl,
   devTools,
-  allowedModes: parseAllowedModes(process.env.ALLOWED_MODES),
+  allowedModes: parseAllowedModes(env.ALLOWED_MODES),
   publicOrigin,
-  rateLimit: process.env.RATE_LIMIT !== '0',
-  allowWeakKdf: process.env.ALLOW_WEAK_KDF === '1',
+  rateLimit: env.RATE_LIMIT !== '0',
+  allowWeakKdf: env.ALLOW_WEAK_KDF === '1',
+  demo: demoAccessCode ? { accessCode: demoAccessCode, cookieDomain: env.DEMO_COOKIE_DOMAIN || undefined } : undefined,
+  webDist: env.WEB_DIST ? resolve(env.WEB_DIST) : undefined,
 })
 await upsertTenant(ctx, PERSONAL_TENANT)
 
 const app = createApp(ctx)
-serve({ fetch: app.fetch, port, hostname: '127.0.0.1' }, (info) => {
-  console.log(`vault API on http://127.0.0.1:${info.port} (data: ${dataDir}, devTools: ${devTools})`)
+// Render routes traffic to 0.0.0.0; locally the API only listens on loopback.
+const hostname = env.HOST ?? (hosted ? '0.0.0.0' : '127.0.0.1')
+serve({ fetch: app.fetch, port, hostname }, (info) => {
+  console.log(
+    `vault API on http://${hostname}:${info.port} (db: ${hosted ? 'postgres' : dataDir}, devTools: ${devTools}, demo gate: ${!!demoAccessCode}, web: ${ctx.webDist ?? 'vite dev server'})`,
+  )
 })
 
 // Release Share C for expired cooling-off periods, and send due review reminders, once a minute.

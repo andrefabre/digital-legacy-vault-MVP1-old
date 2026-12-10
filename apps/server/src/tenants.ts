@@ -40,9 +40,20 @@ export async function onboardFirm(ctx: AppContext, t: NewTenant & { adminEmail: 
   return { tenant, invite }
 }
 
+/**
+ * Where each demo tenant lives. Locally: localhost (personal) and <slug>.localhost (firms).
+ * Hosted demo: <slug>.<DEMO_BASE_DOMAIN>, e.g. personal.demo.example.com, harbour.demo.example.com,
+ * so one wildcard custom domain covers them all.
+ */
+export function domainFor(slug: string): string {
+  const base = (process.env.DEMO_BASE_DOMAIN ?? 'localhost').toLowerCase()
+  if (base === 'localhost') return slug === 'personal' ? 'localhost' : `${slug}.localhost`
+  return `${slug}.${base}`
+}
+
 export const PERSONAL_TENANT: NewTenant = {
   slug: 'personal',
-  domain: 'localhost',
+  domain: domainFor('personal'),
   mode: 'PERSONAL_ONLY',
   name: 'Digital Legacy Vault',
   theme: { primary: '#1e3a8a', accent: '#0ea5e9', logoText: 'Digital Legacy Vault', tagline: 'Your private map of digital assets' },

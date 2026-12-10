@@ -40,7 +40,10 @@ export const fail = (status: 400 | 401 | 403 | 404 | 409 | 410 | 422 | 429, mess
 }
 
 export function hostOf(c: Context): string {
-  const raw = c.req.header('x-forwarded-host') ?? c.req.header('host') ?? new URL(c.req.url).host
+  // X-Forwarded-Host is client-controlled unless a proxy you run overwrites it. Render (and the Vite dev
+  // proxy) pass the real Host through, so it is only read when explicitly enabled.
+  const forwarded = process.env.TRUST_FORWARDED_HOST === '1' ? c.req.header('x-forwarded-host') : undefined
+  const raw = forwarded ?? c.req.header('host') ?? new URL(c.req.url).host
   return raw.split(',')[0]!.trim().toLowerCase().replace(/:\d+$/, '')
 }
 
@@ -126,12 +129,21 @@ export const actorOf = (c: C) => `${c.get('auth').role}:${c.get('auth').email}`
 
 const buckets = new Map<string, { count: number; resetAt: number }>()
 
+/**
+ * The client address for rate limiting. Behind a trusted proxy (TRUST_PROXY=1): Cloudflare's
+ * CF-Connecting-IP (Render sits behind Cloudflare, which overwrites it), else the last
+ * X-Forwarded-For hop. Otherwise all clients share one bucket.
+ */
+export function clientIp(c: Context): string {
+  if (process.env.TRUST_PROXY !== '1') return 'direct'
+  return c.req.header('cf-connecting-ip')?.trim() || c.req.header('x-forwarded-for')?.split(',').at(-1)?.trim() || 'direct'
+}
+
 export const rateLimit =
   (name: string, max: number, windowMs = 60_000): MiddlewareHandler<Env> =>
   async (c, next) => {
     if (!c.get('ctx').rateLimit) return next()
-    const ip = (process.env.TRUST_PROXY === '1' && c.req.header('x-forwarded-for')?.split(',').at(-1)?.trim()) || 'direct'
-    const key = `${name}:${hostOf(c)}:${ip}`
+    const key = `${name}:${hostOf(c)}:${clientIp(c)}`
     if (!checkLimit(key, max, windowMs)) return c.json({ error: 'Too many attempts. Wait a minute and try again.', code: 'rate_limited' }, 429)
     await next()
   }

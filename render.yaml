@@ -1,0 +1,35 @@
+# Render Blueprint for the private hosted demo (see docs/hosted-demo.md).
+# One free web service serves the API and the built PWA. Data lives in Neon Postgres.
+# Values marked `sync: false` are entered in the Render dashboard, never committed.
+services:
+  - type: web
+    name: digital-legacy-vault-demo
+    runtime: node
+    plan: free
+    region: singapore # closest Render region to Perth; put the Neon project in AWS Singapore too
+    branch: v2-zk-registry
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: DATABASE_URL # Neon connection string (pooled), with sslmode=require
+        sync: false
+      - key: PLATFORM_SECRETS # from `npm run demo:secrets`; keep a copy, changing it breaks every login
+        sync: false
+      - key: DEMO_ACCESS_CODE # at least 12 characters; the link is https://personal.<base>/?access=CODE
+        sync: false
+      - key: DEMO_BASE_DOMAIN # a subdomain used only for this demo, e.g. demo.example.com (tenants: personal./harbour./summit.<base>)
+        sync: false
+      - key: DEMO_COOKIE_DOMAIN # same as DEMO_BASE_DOMAIN, so one link opens every tenant
+        sync: false
+      - key: PUBLIC_ORIGIN
+        value: https://{domain}
+      - key: WEB_DIST
+        value: ../web/dist
+      - key: DEV_TOOLS # on-screen mailbox and clock, only allowed behind the access gate
+        value: "1"
+      - key: TRUST_PROXY
+        value: "1"

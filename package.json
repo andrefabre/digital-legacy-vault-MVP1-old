@@ -19,7 +19,12 @@
     "typecheck": "tsc -p packages/client-core && tsc -p packages/crypto-sdk && tsc -p packages/shared && tsc -p apps/server && tsc -p apps/web",
     "build": "npm run build -w @vault/web",
     "seed:demo": "npm run seed -w @vault/server -- --demo",
-    "setup": "npm run reset && npm run seed:demo"
+    "setup": "npm run reset && npm run seed:demo",
+    "start": "npm run start -w @vault/server",
+    "demo:secrets": "npm run demo:secrets -w @vault/server --silent",
+    "demo:reset": "npm run demo:reset -w @vault/server -- --hosted",
+    "e2e:hosted": "playwright test -c playwright.hosted.config.ts",
+    "demo:seed": "npm run seed -w @vault/server -- --demo --hosted"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

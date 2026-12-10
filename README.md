@@ -58,6 +58,7 @@ docs/                  architecture, threat model, local testing, legacy review
 - [Architecture](docs/architecture.md): key hierarchy, data model, flows, spec traceability
 - [Threat model](docs/threat-model.md): trust boundaries, residual risks, security review findings
 - [Local testing guide](docs/local-testing.md)
+- [Hosted demo (Render + Neon, private link)](docs/hosted-demo.md)
 - [Legacy review](docs/legacy-review.md)
 - [Decision log](.squad/DECISIONS.md)
 

@@ -8,7 +8,9 @@
     "start": "tsx src/main.ts",
     "seed": "tsx src/scripts/seed.ts",
     "reset": "tsx src/scripts/reset.ts",
-    "tenant:create": "tsx src/scripts/tenant-create.ts"
+    "tenant:create": "tsx src/scripts/tenant-create.ts",
+    "demo:secrets": "tsx src/scripts/demo-secrets.ts",
+    "demo:reset": "tsx src/scripts/demo-reset.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.3.0",
@@ -17,9 +19,11 @@
     "@simplewebauthn/server": "^14.2.0",
     "@vault/crypto-sdk": "*",
     "@vault/shared": "*",
-    "hono": "^4.6.0"
+    "hono": "^4.6.0",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@types/pg": "^8.23.1",
     "@vault/client-core": "*",
     "tsx": "^4.19.0"
   }

@@ -5,6 +5,7 @@ import { secureHeaders } from 'hono/secure-headers'
 import { toB64 } from '@vault/crypto-sdk'
 import type { PublicTenantConfig } from '@vault/shared'
 import type { AppContext } from './context.ts'
+import { demoGate, serveWeb } from './demo.ts'
 import { resolveTenant, type Env } from './http.ts'
 import { authRoutes, sessionRoutes } from './routes/auth.ts'
 import { devRoutes } from './routes/dev.ts'
@@ -23,6 +24,9 @@ export function createApp(ctx: AppContext) {
     c.header('Cache-Control', 'no-store')
     await next()
   })
+
+  // Private hosted demo: nothing (API or app) without the shared access link.
+  app.use('*', demoGate())
 
   app.onError((err, c) => {
     if (err instanceof HTTPException) return c.json({ error: err.message }, err.status)
@@ -63,6 +67,7 @@ export function createApp(ctx: AppContext) {
   api.route('/recover', recoverRoutes)
 
   app.route('/api', api)
+  if (ctx.webDist) app.use('*', serveWeb(ctx.webDist))
   app.notFound((c) => c.json({ error: 'Not found' }, 404))
   return app
 }

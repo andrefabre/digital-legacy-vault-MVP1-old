@@ -8,7 +8,7 @@ const stampServiceWorker = (): Plugin => ({
   name: 'stamp-sw',
   apply: 'build',
   closeBundle() {
-    const file = resolve(__dirname, 'dist/sw.js')
+    const file = resolve(import.meta.dirname, 'dist/sw.js')
     writeFileSync(file, readFileSync(file, 'utf8').replace('__BUILD_ID__', Date.now().toString(36)))
   },
 })

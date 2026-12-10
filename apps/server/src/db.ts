@@ -253,40 +253,55 @@ grant select, insert, update on ${t} to app_user;`,
 }
 
 export interface Db {
-  pg: PGlite
+  /** 'pglite' locally and in tests, 'postgres' for the hosted demo (DATABASE_URL, e.g. Neon). */
+  kind: 'pglite' | 'postgres'
   /** Run fn in a transaction as app_user, scoped to one tenant by RLS. */
   withTenant<T>(tenantId: string, fn: (q: Q) => Promise<T>): Promise<T>
-  /** Superuser access — migrations, tenant lookup, cross-tenant maintenance only. */
+  /** Owner access: migrations, tenant lookup, cross-tenant maintenance only. */
   admin: Q
   close(): Promise<void>
 }
 
-async function checkSchemaVersion(pg: PGlite) {
-  await pg.exec('create table if not exists meta (key text primary key, value text not null)')
-  const v = await pg.query<{ value: string }>(`select value from meta where key = 'schema_version'`)
-  const existing = await pg.query(`select 1 from information_schema.tables where table_name = 'users'`)
+async function checkSchemaVersion(q: Q) {
+  await q.exec('create table if not exists meta (key text primary key, value text not null)')
+  const v = await q.query<{ value: string }>(`select value from meta where key = 'schema_version'`)
+  const existing = await q.query(`select 1 from information_schema.tables where table_schema = current_schema() and table_name = 'users'`)
   const current = v.rows[0]?.value ?? (existing.rows.length ? '1' : null)
   if (current !== null && current !== String(SCHEMA_VERSION)) {
-    throw new Error(`The local database uses schema v${current}, but this code needs v${SCHEMA_VERSION}. Stop the server and run \`npm run setup\` to rebuild it.`)
+    throw new Error(
+      `The database uses schema v${current}, but this code needs v${SCHEMA_VERSION}. Locally: stop the server and run \`npm run setup\`. Hosted demo: run \`npm run demo:reset\` (see docs/hosted-demo.md).`,
+    )
   }
-  await pg.query(`insert into meta (key, value) values ('schema_version', $1) on conflict (key) do nothing`, [String(SCHEMA_VERSION)])
+  await q.query(`insert into meta (key, value) values ('schema_version', $1) on conflict (key) do nothing`, [String(SCHEMA_VERSION)])
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v)
 
-export async function openDb(dataDir?: string): Promise<Db> {
-  const pg = dataDir ? new PGlite(dataDir) : new PGlite()
-  await pg.waitReady
-  await checkSchemaVersion(pg)
-  await pg.exec(SCHEMA)
-  await pg.exec(rlsSql())
+/** Every table this app creates, for resetting a hosted demo database. */
+export const ALL_TABLES = [...TENANT_TABLES, 'tenants', 'meta'] as const
+
+async function migrate(q: Q) {
+  await checkSchemaVersion(q)
+  await q.exec(SCHEMA)
+  // The migrating role must be able to `set role app_user`. On PGlite it is a superuser; on hosted
+  // Postgres (Neon) it is the database owner, which created app_user and may grant it to itself.
+  await q.exec(`do $$ begin execute format('grant app_user to %I', current_user); exception when others then null; end $$;`)
+  await q.exec(rlsSql())
+  // A non-superuser owner is subject to FORCE'd RLS too. Give the owner role (used only by `admin`)
+  // its own policy; request code switches to app_user, which this policy doesn't apply to.
+  await q.exec(
+    TENANT_TABLES.map(
+      (t) => `drop policy if exists maintenance_owner on ${t};
+do $$ begin execute format('create policy maintenance_owner on ${t} to %I using (true) with check (true)', current_user); end $$;`,
+    ).join('\n'),
+  )
   // audit_log is append-only for the app role: no UPDATE.
-  await pg.exec('revoke update on audit_log from app_user;')
-  // The tenants row is read by Host with the superuser handle. Inside a request, app_user may only see
+  await q.exec('revoke update on audit_log from app_user;')
+  // The tenants row is read by Host with the owner handle. Inside a request, app_user may only see
   // and change its own row, and only the firm public key (setup and rotation commit atomically with
   // their grants and reseals, under a row lock).
-  await pg.exec(`
+  await q.exec(`
     alter table tenants enable row level security;
     drop policy if exists tenant_self on tenants;
     create policy tenant_self on tenants
@@ -294,18 +309,69 @@ export async function openDb(dataDir?: string): Promise<Db> {
       with check (id = nullif(current_setting('app.tenant_id', true), '')::uuid);
     grant update (firm_public_key) on tenants to app_user;`)
   // Grants are deleted on deactivation and rotation; owners remove passkeys.
-  await pg.exec('grant delete on firm_key_grants, webauthn_credentials to app_user;')
+  await q.exec('grant delete on firm_key_grants, webauthn_credentials to app_user;')
+}
+
+async function scoped<T>(q: Q, tenantId: string, fn: (q: Q) => Promise<T>): Promise<T> {
+  await q.exec('set local role app_user')
+  await q.query(`select set_config('app.tenant_id', $1, true)`, [tenantId])
+  return fn(q)
+}
+
+export async function openDb(opts: { dataDir?: string; url?: string } = {}): Promise<Db> {
+  if (opts.url) return openPostgres(opts.url)
+  const pg = opts.dataDir ? new PGlite(opts.dataDir) : new PGlite()
+  await pg.waitReady
+  await migrate(pg)
   return {
-    pg,
+    kind: 'pglite',
     admin: pg,
     async withTenant(tenantId, fn) {
       if (!isUuid(tenantId)) throw new Error('invalid tenant id')
-      return pg.transaction(async (tx) => {
-        await tx.exec('set local role app_user')
-        await tx.query(`select set_config('app.tenant_id', $1, true)`, [tenantId])
-        return fn(tx)
-      })
+      return pg.transaction((tx) => scoped(tx, tenantId, fn))
     },
     close: () => pg.close(),
+  }
+}
+
+async function openPostgres(url: string): Promise<Db> {
+  const { default: pgmod } = await import('pg')
+  const pool = new pgmod.Pool({ connectionString: url, max: Number(process.env.DB_POOL_MAX ?? 5) })
+  const wrap = (c: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }> }): Q => ({
+    async query(sql: string, params?: unknown[]) {
+      const r = await c.query(sql, params as unknown[])
+      return { rows: r.rows, affectedRows: r.rowCount ?? 0, fields: [] }
+    },
+    async exec(sql: string) {
+      await c.query(sql)
+      return []
+    },
+  }) as unknown as Q
+  const admin = wrap(pool)
+  await migrate(admin)
+  return {
+    kind: 'postgres',
+    admin,
+    async withTenant(tenantId, fn) {
+      if (!isUuid(tenantId)) throw new Error('invalid tenant id')
+      const client = await pool.connect()
+      let broken = false
+      try {
+        await client.query('begin')
+        const out = await scoped(wrap(client), tenantId, fn)
+        await client.query('commit')
+        return out
+      } catch (e) {
+        // A connection whose rollback failed is discarded, not returned to the pool.
+        broken = await client.query('rollback').then(
+          () => false,
+          () => true,
+        )
+        throw e
+      } finally {
+        client.release(broken || undefined)
+      }
+    },
+    close: () => pool.end(),
   }
 }

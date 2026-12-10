@@ -41,7 +41,26 @@ export interface PlatformSecrets {
   escrow: KeyPair
 }
 
-function loadOrCreateSecrets(dataDir?: string): PlatformSecrets {
+/** The PLATFORM_SECRETS value: base64url JSON of the OPAQUE server setup and escrow key pair. */
+export function encodeSecrets(s: PlatformSecrets): string {
+  const json = JSON.stringify({ opaqueServerSetup: s.opaqueServerSetup, escrowPublicKey: toB64(s.escrow.publicKey), escrowPrivateKey: toB64(s.escrow.privateKey) })
+  return Buffer.from(json).toString('base64url')
+}
+
+export function generateSecrets(): PlatformSecrets {
+  return { opaqueServerSetup: opaque.server.createSetup(), escrow: generateKeyPair() }
+}
+
+function loadOrCreateSecrets(dataDir?: string, hosted = false): PlatformSecrets {
+  // Hosted: the disk is ephemeral, so the secrets must come from the environment. Losing them would
+  // break every password login (OPAQUE) and make every Share C unopenable.
+  // Only when hosted: a shell left over from seeding the demo must not seal local data to its escrow key.
+  const env = hosted ? process.env.PLATFORM_SECRETS : undefined
+  if (env) {
+    const raw = JSON.parse(Buffer.from(env, 'base64url').toString('utf8'))
+    return { opaqueServerSetup: raw.opaqueServerSetup, escrow: { publicKey: fromB64(raw.escrowPublicKey), privateKey: fromB64(raw.escrowPrivateKey) } }
+  }
+  if (hosted) throw new Error('PLATFORM_SECRETS must be set when DATABASE_URL is used. Generate it with `npm run demo:secrets` (see docs/hosted-demo.md).')
   const file = dataDir ? join(dataDir, 'platform-secrets.json') : null
   if (file && existsSync(file)) {
     const raw = JSON.parse(readFileSync(file, 'utf8'))
@@ -50,7 +69,7 @@ function loadOrCreateSecrets(dataDir?: string): PlatformSecrets {
       escrow: { publicKey: fromB64(raw.escrowPublicKey), privateKey: fromB64(raw.escrowPrivateKey) },
     }
   }
-  const secrets: PlatformSecrets = { opaqueServerSetup: opaque.server.createSetup(), escrow: generateKeyPair() }
+  const secrets = generateSecrets()
   if (file) {
     // Local prototype only. Production: KMS/HSM-held escrow key, never on disk.
     writeFileSync(
@@ -71,6 +90,8 @@ function loadOrCreateSecrets(dataDir?: string): PlatformSecrets {
 // ---------------------------------------------------------------------------
 
 export interface AppOptions {
+  /** Hosted Postgres (e.g. Neon). When set, dataDir is not used for the database. */
+  databaseUrl?: string
   /** Persist data here; omit for an in-memory database (tests). */
   dataDir?: string
   devTools?: boolean
@@ -80,6 +101,16 @@ export interface AppOptions {
   rateLimit?: boolean
   /** Accept weak Argon2id params (tests/e2e only). */
   allowWeakKdf?: boolean
+  /** Private hosted demo: a shared access code gates every request (see demo.ts). */
+  demo?: DemoOptions
+  /** Serve the built web app from this directory (hosted: one service for API and app). */
+  webDist?: string
+}
+
+export interface DemoOptions {
+  accessCode: string
+  /** Parent domain for the access cookie, e.g. demo.example.com, so one link covers every tenant subdomain. */
+  cookieDomain?: string
 }
 
 export interface AppContext {
@@ -97,17 +128,31 @@ export interface AppContext {
   publicOrigin: string
   rateLimit: boolean
   allowWeakKdf: boolean
+  demo: DemoOptions | null
+  webDist: string | null
+}
+
+const CLOCK_KEY = 'clock_offset_ms'
+
+/** The dev clock offset is stored so a restart (or a hosted service waking from sleep) keeps it. */
+export async function saveClockOffset(ctx: AppContext) {
+  await ctx.db.admin.query(`insert into meta (key, value) values ($1, $2) on conflict (key) do update set value = excluded.value`, [CLOCK_KEY, String(ctx.clock.offsetMs)])
 }
 
 export async function createContext(opts: AppOptions = {}): Promise<AppContext> {
   await Promise.all([opaque.ready, sodiumReady()])
   if (opts.dataDir) mkdirSync(opts.dataDir, { recursive: true })
-  const db = await openDb(opts.dataDir ? join(opts.dataDir, 'pg') : undefined)
+  const db = await openDb(opts.databaseUrl ? { url: opts.databaseUrl } : { dataDir: opts.dataDir ? join(opts.dataDir, 'pg') : undefined })
+  const clock = createClock()
+  const saved = await db.admin.query<{ value: string }>(`select value from meta where key = $1`, [CLOCK_KEY])
+  if (opts.devTools && saved.rows[0]) clock.advance(Number(saved.rows[0].value) || 0)
   return {
     db,
-    clock: createClock(),
+    demo: opts.demo ?? null,
+    webDist: opts.webDist ?? null,
+    clock,
     sessionClock: createClock(),
-    secrets: loadOrCreateSecrets(opts.dataDir),
+    secrets: loadOrCreateSecrets(opts.dataDir, !!opts.databaseUrl),
     devTools: opts.devTools ?? false,
     allowedModes: opts.allowedModes ?? ['PERSONAL_ONLY', 'LAW_FIRM_WHITE_LABEL'],
     publicOrigin: opts.publicOrigin ?? 'http://{domain}:5173',

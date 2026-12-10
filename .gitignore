@@ -18,3 +18,4 @@ prisma/dev.db
 .squad/logs/*.pid
 .squad/mailbox/archive/
 .e2e/
+.e2e-hosted/

@@ -2,7 +2,9 @@
  * End-to-end protocol tests: real client-core code against the real Hono app
  * and an in-memory Postgres (PGlite) with RLS. No network, no mocks of crypto.
  */
-import { beforeAll, describe, expect, it } from 'vitest'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   Api,
   ApiError,
@@ -45,7 +47,8 @@ import {
 import type { Asset, AuditEntryDTO, AuditVerifyDTO, DevMail, ReleaseCaseDTO, StaffDTO, VaultPayload } from '@vault/shared'
 import { generateRecoveryKey, keyFingerprint } from '@vault/crypto-sdk'
 import { createApp, type App } from './app.ts'
-import { createContext, type AppContext } from './context.ts'
+import { createContext, encodeSecrets, generateSecrets, type AppContext } from './context.ts'
+import { ALL_TABLES } from './db.ts'
 import { onboardFirm, PERSONAL_TENANT, upsertTenant } from './tenants.ts'
 import { SoftAuthenticator } from './soft-authenticator.test-helper.ts'
 
@@ -85,7 +88,23 @@ async function expectStatus(p: Promise<unknown>, status: number) {
 
 beforeAll(async () => {
   await ready()
-  ctx = await createContext({ devTools: true, rateLimit: false, allowWeakKdf: true })
+  // Set TEST_DATABASE_URL to run this whole suite against real Postgres (e.g. a throwaway Neon branch).
+  // It wipes that database first.
+  const databaseUrl = process.env.TEST_DATABASE_URL || undefined
+  if (databaseUrl) {
+    // This wipes the target. Refuse if it is the hosted demo's database.
+    const target = (u: string) => { const x = new URL(u); return `${x.hostname}${x.pathname}` }
+    const demoFile = join(import.meta.dirname, '..', '.env.demo')
+    const demoUrl = process.env.DATABASE_URL || (existsSync(demoFile) ? (readFileSync(demoFile, 'utf8').match(/^DATABASE_URL=(.+)$/m)?.[1]?.trim().replace(/^['"]|['"]$/g, '') ?? '') : '')
+    if (demoUrl && target(demoUrl) === target(databaseUrl)) throw new Error('TEST_DATABASE_URL points at the hosted demo database. Use a separate Neon branch.')
+    process.env.PLATFORM_SECRETS = encodeSecrets(generateSecrets())
+    const { default: pg } = await import('pg')
+    const c = new pg.Client({ connectionString: databaseUrl })
+    await c.connect()
+    await c.query(`drop table if exists ${ALL_TABLES.join(', ')} cascade`)
+    await c.end()
+  }
+  ctx = await createContext({ databaseUrl, devTools: true, rateLimit: false, allowWeakKdf: true })
   app = createApp(ctx)
   await upsertTenant(ctx, PERSONAL_TENANT)
   for (const [slug, name] of [
@@ -104,6 +123,8 @@ beforeAll(async () => {
     invites[slug] = invite.code
   }
 })
+
+afterAll(() => ctx?.db.close())
 
 // ---------------------------------------------------------------------------
 
