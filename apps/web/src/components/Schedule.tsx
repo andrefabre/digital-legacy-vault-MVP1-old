@@ -48,7 +48,7 @@ export function Schedule({ payload, firmName, deceasedName, onExport }: Props) {
         public addresses and accounts at the date of death. The vault holds no passwords, keys or seed phrases. Claim each asset through the official
         institutional channel listed.
       </p>
-      <div className="table-wrap">
+      <div className="table-wrap" tabIndex={0} role="region" aria-label="Asset schedule table">
         <table>
           <thead>
             <tr>

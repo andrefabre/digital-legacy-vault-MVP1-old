@@ -19,3 +19,7 @@ prisma/dev.db
 .squad/mailbox/archive/
 .e2e/
 .e2e-hosted/
+.screens/
+design/screens/
+design/mockups/*.png
+design/mockups/index.html

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>D: Firm portal</title>
+<link rel="stylesheet" href="base.css">
+<style>
+:root { --accent: #0f766e; --accent-soft: #e3f2f0; }
+.mark i { background: #0f766e; }
+.firmline { font-size: 12px; color: var(--slate); font-weight: 400; display: block; line-height: 1.2; }
+.attn { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 28px; }
+.attn .panel { padding: 16px 18px; display: flex; flex-direction: column; gap: 4px; }
+.attn .n { font-size: 26px; font-weight: 600; }
+.attn .hot { border-color: #e2b77a; background: var(--todo-soft); }
+.attn a { font-size: 13px; margin-top: auto; padding-top: 6px; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
+.tabs a { padding: 10px 14px; color: var(--slate); font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs a.on { color: var(--ink); border-color: var(--ink); }
+.tabs a span { font-size: 12px; background: var(--line); border-radius: 999px; padding: 1px 7px; margin-left: 6px; color: var(--ink); }
+.pill { display: inline-block; font-size: 12px; font-weight: 500; padding: 2px 8px; border-radius: 999px; }
+.pill.ok { background: var(--done-soft); color: var(--done); }
+.pill.warn { background: var(--todo-soft); color: var(--todo); }
+.pill.case { background: #fde8e8; color: #9b1c1c; }
+.tools { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.search { flex: 1; max-width: 340px; height: 38px; border: 1px solid var(--line); border-radius: 6px; padding: 0 12px; font: inherit; font-size: 14px; background: var(--surface); }
+.keyline { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--slate); }
+@media (max-width: 760px) {
+  .nav { display: none; }
+  .attn { grid-template-columns: 1fr 1fr; }
+  .tabs { overflow-x: auto; }
+  th:nth-child(3), td:nth-child(3), th:nth-child(4), td:nth-child(4) { display: none; }
+  .tools { flex-direction: column; } .search { max-width: none; }
+  .head { flex-direction: column; align-items: flex-start; }
+}
+</style></head>
+<body>
+<header class="top"><div class="top-in">
+  <div class="mark"><i>H</i><span>Harbour &amp; Co Lawyers<span class="firmline">Firm portal</span></span></div>
+  <nav class="nav"><a class="on" href="#">Overview</a></nav>
+  <div class="who"><span>Hana Harbour, admin</span><span class="avatar">HH</span></div>
+</div></header>
+
+<main class="page">
+  <div class="head">
+    <div><h1>Good afternoon, Hana</h1><p class="muted small">You see operational details only. Client vaults are encrypted end to end.</p></div>
+    <div class="keyline"><span class="dot done">✓</span>Firm key unlocked, fingerprint <span class="mono">JN7E-C480-GANZ</span></div>
+  </div>
+
+  <h2 style="margin-bottom:12px">Needs attention</h2>
+  <div class="attn">
+    <div class="panel hot"><span class="label">Release case waiting</span><span class="n">1</span><span class="small">Alice Client: executor opened the link, documents not yet verified</span><a href="#">Verify documents</a></div>
+    <div class="panel"><span class="label">Clients without a packet</span><span class="n">1</span><span class="small">Bob Client was invited 3 days ago and hasn't joined</span><a href="#">Resend invite</a></div>
+    <div class="panel"><span class="label">Staff waiting for key access</span><span class="n">0</span><span class="small muted">Everyone who needs it has access</span></div>
+    <div class="panel"><span class="label">Reviews overdue</span><span class="n">0</span><span class="small muted">All clients reviewed in the last 12 months</span></div>
+  </div>
+
+  <nav class="tabs"><a class="on" href="#">Clients<span>2</span></a><a href="#">Release cases<span>1</span></a><a href="#">Team<span>2</span></a><a href="#">Firm key</a><a href="#">Audit log</a></nav>
+
+  <div class="tools"><input class="search" placeholder="Search clients by name or email" aria-label="Search clients"><button class="btn">Invite client</button></div>
+  <section class="panel">
+    <table>
+      <thead><tr><th>Client</th><th>Status</th><th>Packet issued</th><th>Last reviewed</th><th><span class="sr">Actions</span></th></tr></thead>
+      <tbody>
+        <tr><td><strong>Alice Client</strong><div class="cat">alice@client.test</div></td><td><span class="pill case">Release case open</span></td><td>12 Dec 2026</td><td>12 Dec 2026</td><td style="text-align:right"><button class="btn sm">View case</button></td></tr>
+        <tr><td><strong>Bob Client</strong><div class="cat">bob@client.test</div></td><td><span class="pill warn">Invited, not joined</span></td><td class="muted">—</td><td class="muted">—</td><td style="text-align:right"><button class="btn sm sec">Resend invite</button></td></tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+</body></html>

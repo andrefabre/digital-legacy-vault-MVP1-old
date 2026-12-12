@@ -24,9 +24,11 @@
     "demo:secrets": "npm run demo:secrets -w @vault/server --silent",
     "demo:reset": "npm run demo:reset -w @vault/server -- --hosted",
     "e2e:hosted": "playwright test -c playwright.hosted.config.ts",
-    "demo:seed": "npm run seed -w @vault/server -- --demo --hosted"
+    "demo:seed": "npm run seed -w @vault/server -- --demo --hosted",
+    "screens": "playwright test -c playwright.screens.config.ts"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "^1.65.2",
     "@types/node": "^26.6.11",
     "concurrently": "^10.1.0",

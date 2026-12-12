@@ -42,21 +42,21 @@ export function Home() {
       </section>
       <div className="grid grid-3">
         <div className="card">
-          <h3>🔐 Zero-knowledge</h3>
+          <h2 className="h3">🔐 Zero-knowledge</h2>
           <p className="muted small">Your vault is encrypted in this browser with a key derived from your password (Argon2id). The server only ever stores ciphertext.</p>
         </div>
         <div className="card">
-          <h3>🚫 Non-custodial</h3>
+          <h2 className="h3">🚫 Non-custodial</h2>
           <p className="muted small">No passwords, PINs, seed phrases, private keys or 2FA codes, ever. The app blocks them. It records where things are and how they are claimed.</p>
         </div>
         {firm ? (
           <div className="card">
-            <h3>⚖️ Pre-probate discovery</h3>
+            <h2 className="h3">⚖️ Pre-probate discovery</h2>
             <p className="muted small">2-of-3 threshold release: your printed packet + the firm's share, or the firm + a platform escrow share after a 14-day cooling-off you can cancel.</p>
           </div>
         ) : (
           <div className="card">
-            <h3>💻 Every device</h3>
+            <h2 className="h3">💻 Every device</h2>
             <p className="muted small">Sign in on your laptop, phone or tablet. Lost a device? Revoke it from any other one. Forgot your password? Use your offline recovery key.</p>
           </div>
         )}

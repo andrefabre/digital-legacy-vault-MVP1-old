@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>B: Next step</title>
+<link rel="stylesheet" href="base.css">
+<style>
+.next { background: var(--ink); color: #fff; border-radius: var(--radius); padding: 28px 32px; display: grid; grid-template-columns: 1fr auto; gap: 24px; align-items: center; margin-bottom: 16px; }
+.next .label { color: #aeb7c6; }
+.next h2 { font-size: 22px; margin: 6px 0 6px; }
+.next p { color: #d4dae4; max-width: 620px; }
+.next .btn { background: #fff; color: var(--ink); border-color: #fff; height: 44px; padding: 0 22px; font-size: 15px; }
+.next .skip { color: #aeb7c6; font-size: 13px; margin-top: 10px; display: block; text-align: center; }
+.steps { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-bottom: 8px; }
+.steps div { height: 6px; border-radius: 3px; background: var(--done); }
+.steps div.todo { background: var(--line); }
+.steps-caption { display: flex; justify-content: space-between; margin-bottom: 32px; }
+.tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 32px; }
+.tile { padding: 16px; }
+.tile .n { font-size: 22px; font-weight: 600; margin: 4px 0 2px; }
+.tile .warn { color: var(--todo); font-size: 12px; font-weight: 500; }
+.tile .ok { color: var(--done); font-size: 12px; font-weight: 500; }
+.tile.on { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.rows .row { display: flex; align-items: center; gap: 16px; padding: 14px 20px; border-top: 1px solid var(--line); }
+.rows .row:first-child { border-top: 0; }
+.rows .grow { flex: 1; }
+@media (max-width: 760px) {
+  .nav { display: none; }
+  .next { grid-template-columns: 1fr; padding: 22px; }
+  .next .btn { justify-content: center; width: 100%; }
+  .tiles { grid-template-columns: repeat(2, 1fr); }
+  .head .btn { display: none; }
+  .rows .val { display: none; }
+}
+</style></head>
+<body>
+<header class="top"><div class="top-in">
+  <div class="mark"><i>DL</i>Digital Legacy Vault</div>
+  <nav class="nav"><a class="on" href="#">Vault</a><a href="#">Devices &amp; recovery</a></nav>
+  <div class="who"><span>Dana Demo</span><span class="avatar">DD</span></div>
+</div></header>
+
+<main class="page">
+  <div class="head">
+    <div><h1>Good afternoon, Dana</h1><p class="muted small">Your vault is 5 of 7 steps from ready. Encrypted on this device.</p></div>
+    <button class="btn sec">Add asset</button>
+  </div>
+
+  <section class="next">
+    <div>
+      <span class="label small">Next step, about 2 minutes</span>
+      <h2>Tell your executor how to claim your business domain</h2>
+      <p>"Consulting business domain" has no claim instructions. We'll open it with the field ready, and suggest wording for VentraIP.</p>
+    </div>
+    <div><button class="btn">Add instructions</button><a class="skip" href="#">Do this later</a></div>
+  </section>
+  <div class="steps"><div></div><div></div><div></div><div></div><div></div><div class="todo"></div><div class="todo"></div></div>
+  <div class="steps-caption small muted"><span>Recovery key, categories, wallet locations, review and Will note are done</span><a href="#">See all steps</a></div>
+
+  <div class="tiles">
+    <div class="panel tile on"><span class="label">Financial</span><div class="n">2</div><span class="ok">All claimable</span></div>
+    <div class="panel tile"><span class="label">Crypto</span><div class="n">2</div><span class="ok">All claimable</span></div>
+    <div class="panel tile"><span class="label">Digital &amp; IP</span><div class="n">1</div><span class="warn">1 needs instructions</span></div>
+    <div class="panel tile"><span class="label">Online accounts</span><div class="n">1</div><span class="warn">1 needs instructions</span></div>
+    <div class="panel tile"><span class="label">Physical</span><div class="n">1</div><span class="warn">1 needs instructions</span></div>
+  </div>
+
+  <div class="head" style="margin-bottom:12px"><h2>Financial</h2><span class="muted small">$23,000 estimated</span></div>
+  <section class="panel rows">
+    <div class="row"><span class="dot done">✓</span><div class="grow"><strong>Everyday + savings</strong><div class="small muted">Commonwealth Bank, accounts ending 4821 and 9930</div></div><span class="val">$23,000</span><a class="small" href="#">Open</a></div>
+    <div class="row"><span class="dot done">✓</span><div class="grow"><strong>Superannuation</strong><div class="small muted">AustralianSuper, binding nomination on file</div></div><span class="val muted">No value</span><a class="small" href="#">Open</a></div>
+  </section>
+</main>
+</body></html>

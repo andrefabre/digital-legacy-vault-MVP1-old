@@ -185,7 +185,7 @@ function StaffPanel() {
               <th>Role</th>
               <th>Firm key</th>
               <th>Last seen</th>
-              {isAdmin && <th />}
+              {isAdmin && <th><span className="sr-only">Actions</span></th>}
             </tr>
           </thead>
           <tbody>
@@ -209,7 +209,8 @@ function StaffPanel() {
                 </td>
                 <td className="small">{fmtDate(u.lastSeenAt, true)}</td>
                 {isAdmin && (
-                  <td className="row" style={{ justifyContent: 'flex-end' }}>
+                  <td>
+                    <div className="row" style={{ justifyContent: 'flex-end' }}>
                     {!u.deactivatedAt && !u.hasFirmKeyAccess && u.publicKey && (
                       <button
                         className="btn sm"
@@ -241,6 +242,7 @@ function StaffPanel() {
                           Deactivate
                         </button>
                       ))}
+                    </div>
                   </td>
                 )}
               </tr>
@@ -363,7 +365,7 @@ function ClientsTable({ clients, cases, onChange }: { clients: FirmClientDTO[]; 
               <th>Packet issued</th>
               <th>Last reviewed</th>
               <th>Last seen</th>
-              <th />
+              <th><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
@@ -462,7 +464,7 @@ function ReleaseCasesTable({ cases }: { cases: ReleaseCaseDTO[] }) {
             <th>Executor</th>
             <th>Status</th>
             <th>Opened</th>
-            <th />
+            <th><span className="sr-only">Actions</span></th>
           </tr>
         </thead>
         <tbody>
@@ -587,7 +589,7 @@ function AuditPanel() {
 
 function AuditTable({ entries }: { entries: AuditEntryDTO[] }) {
   return (
-    <div className="table-wrap">
+    <div className="table-wrap" tabIndex={0} role="region" aria-label="Audit log">
       <table>
         <thead>
           <tr>

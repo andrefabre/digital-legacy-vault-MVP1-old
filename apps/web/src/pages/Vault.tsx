@@ -276,7 +276,7 @@ export function Security() {
               <th>Device</th>
               <th>Signed in</th>
               <th>Last active</th>
-              <th />
+              <th><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
@@ -376,15 +376,15 @@ export function EstatePacket() {
         </p>
         <div className="grid grid-3">
           <div className="card">
-            <h3>Share A · your packet</h3>
+            <h2 className="h3">Share A · your packet</h2>
             <p className="small muted">Printed below. Keep it with your original Will. Never uploaded.</p>
           </div>
           <div className="card">
-            <h3>Share B · {config!.name}</h3>
+            <h2 className="h3">Share B · {config!.name}</h2>
             <p className="small muted">Encrypted to the firm's key. Released only after the firm sights the Death Certificate and Will.</p>
           </div>
           <div className="card">
-            <h3>Share C · platform escrow</h3>
+            <h2 className="h3">Share C · platform escrow</h2>
             <p className="small muted">Fallback if your packet is lost. Released only after a 14-day cooling-off with alerts to you.</p>
           </div>
         </div>
@@ -471,7 +471,7 @@ export function Activity() {
       </div>
       {error && <Alert kind="error">{error}</Alert>}
       <div className="card">
-        <div className="table-wrap">
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Activity log">
           <table data-testid="activity">
             <thead>
               <tr>

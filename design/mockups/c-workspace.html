@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>C: Workspace (law firm client)</title>
+<link rel="stylesheet" href="base.css">
+<style>
+:root { --accent: #0f766e; --accent-soft: #e3f2f0; }
+.mark i { background: #0f766e; }
+.firmline { font-size: 12px; color: var(--slate); font-weight: 400; display: block; line-height: 1.2; }
+.shell { display: grid; grid-template-columns: 260px 1fr 380px; gap: 20px; align-items: start; }
+.side h3 { font-size: 13px; color: var(--slate); font-weight: 500; margin: 0 0 8px; }
+.side ul { list-style: none; margin: 0 0 24px; padding: 0; }
+.side li { display: flex; justify-content: space-between; padding: 7px 10px; border-radius: 6px; font-size: 14px; }
+.side li.on { background: var(--surface); border: 1px solid var(--line); font-weight: 500; }
+.side li span:last-child { color: var(--slate); }
+.mini li { justify-content: flex-start; gap: 10px; align-items: center; padding: 6px 0; }
+.mini .dot { width: 16px; height: 16px; font-size: 10px; }
+.detail .sect { padding: 16px 24px; border-top: 1px solid var(--line); }
+.detail dl { display: grid; grid-template-columns: 140px 1fr; gap: 8px 12px; margin: 0; font-size: 14px; }
+.detail dt { color: var(--slate); }
+.detail dd { margin: 0; }
+.missing { background: var(--todo-soft); border: 1px dashed #d9a75e; border-radius: 6px; padding: 12px; font-size: 14px; }
+.packet { display: flex; gap: 12px; align-items: center; padding: 12px 16px; border-radius: var(--radius); background: var(--done-soft); color: var(--done); font-size: 14px; margin-bottom: 20px; }
+@media (max-width: 760px) {
+  .nav, .side, .detail { display: none; }
+  .head { flex-direction: column; align-items: stretch; }
+  .shell { grid-template-columns: 1fr; }
+}
+</style></head>
+<body>
+<header class="top"><div class="top-in">
+  <div class="mark"><i>H</i><span>Harbour &amp; Co Lawyers<span class="firmline">Digital legacy vault</span></span></div>
+  <nav class="nav"><a class="on" href="#">Vault</a><a href="#">Estate packet</a><a href="#">Activity</a><a href="#">Devices &amp; recovery</a></nav>
+  <div class="who"><span>Alice Client</span><span class="avatar">AC</span></div>
+</div></header>
+
+<main class="page" style="max-width:1320px">
+  <div class="packet"><span class="dot done">✓</span><span><strong>Estate packet issued 12 Dec 2026.</strong> Harbour &amp; Co holds Share B. Your executor needs the printed packet and the firm.</span></div>
+  <div class="shell">
+    <aside class="side">
+      <h3>Categories</h3>
+      <ul>
+        <li><span>All assets</span><span>7</span></li>
+        <li><span>Financial</span><span>2</span></li>
+        <li class="on"><span>Crypto</span><span>2</span></li>
+        <li><span>Digital &amp; IP</span><span>1</span></li>
+        <li><span>Online accounts</span><span>1</span></li>
+        <li><span>Physical</span><span>1</span></li>
+      </ul>
+      <h3>Ready for your executor, 6 of 8</h3>
+      <div class="bar" style="margin-bottom:10px"><div style="width:75%"></div></div>
+      <ul class="mini">
+        <li><span class="dot done">✓</span>Recovery key saved</li>
+        <li><span class="dot done">✓</span>Estate packet issued</li>
+        <li><span class="dot done">✓</span>Firm key confirmed</li>
+        <li><span class="dot done">✓</span>Identity confirmed by Harbour</li>
+        <li><span class="dot done">✓</span>Wallet locations</li>
+        <li><span class="dot done">✓</span>Reviewed recently</li>
+        <li><span class="dot todo">!</span><a href="#">3 assets need claim steps</a></li>
+        <li><span class="dot todo">!</span><a href="#">Add a passkey</a></li>
+      </ul>
+    </aside>
+
+    <section class="main">
+      <div class="head" style="margin-bottom:16px"><div><h1>Crypto</h1><p class="muted small">2 assets, $50,500 estimated</p></div><button class="btn">Add asset</button></div>
+      <div class="panel">
+        <table>
+          <thead><tr><th>Asset</th><th>Custody</th><th class="num">Est. value</th></tr></thead>
+          <tbody>
+            <tr class="sel"><td><strong>Bitcoin cold storage</strong><div class="cat">Ledger Nano X</div></td><td>Hardware wallet</td><td class="num">$42,000</td></tr>
+            <tr><td><strong>CoinSpot account</strong><div class="cat">CoinSpot</div></td><td>Exchange</td><td class="num">$8,500</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel detail">
+      <div class="pad" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+        <div><span class="label">Crypto, hardware wallet</span><h2 style="margin-top:2px">Bitcoin cold storage</h2></div>
+        <button class="btn sm sec">Edit</button>
+      </div>
+      <div class="sect"><dl>
+        <dt>Network</dt><dd>Bitcoin</dd>
+        <dt>Public address</dt><dd class="mono" style="word-break:break-all">bc1qar0s…zwf5mdq <a href="#" class="small">Copy</a></dd>
+        <dt>Device</dt><dd>Ledger Nano X</dd>
+        <dt>Where it is</dt><dd>Fireproof safe, home study. Metal backup plate with the solicitor.</dd>
+        <dt>Estimated value</dt><dd>$42,000</dd>
+      </dl></div>
+      <div class="sect"><h3 style="margin-bottom:8px">How your executor claims it</h3>
+        <p style="font-size:14px">Value at date of death from the public address. The executor needs specialist help to move the funds.</p>
+      </div>
+      <div class="sect"><p class="small muted">Never stored here: seed phrases, PINs, passwords or private keys. The vault blocks them.</p></div>
+    </section>
+  </div>
+</main>
+</body></html>

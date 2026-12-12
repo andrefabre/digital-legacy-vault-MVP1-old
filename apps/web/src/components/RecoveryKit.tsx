@@ -7,7 +7,7 @@ export function RecoveryKit({ recoveryKey, email, onDone }: { recoveryKey: strin
   const text = `DIGITAL LEGACY VAULT — OFFLINE RECOVERY KIT\n\nAccount: ${email}\nRecovery key: ${recoveryKey}\nCreated: ${new Date().toISOString()}\n\nThis key can reset your password and decrypt your vault. Keep it offline (printed, in a safe place).\nNobody, including the platform or your law firm, can recover your vault without your password or this key.\n`
   return (
     <div className="card stack" data-testid="recovery-kit">
-      <h2>Save your offline recovery key</h2>
+      <h1 className="h2">Save your offline recovery key</h1>
       <Alert kind="warn">
         This is the <strong>only</strong> way back into your vault if you forget your password. We can't reset it for you: we never see your password or your keys.
       </Alert>

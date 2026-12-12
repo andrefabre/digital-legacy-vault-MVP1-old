@@ -77,6 +77,7 @@ export function Recover() {
   if (result && view) {
     return (
       <div className="stack">
+        <h1 className="no-print">Estate of {view.ownerName}</h1>
         <Alert kind="ok">
           Vault reconstructed in this browser using <strong>Share {result.path}</strong>. The key existed only in memory and has been wiped. Nothing
           decrypted was sent to the server.

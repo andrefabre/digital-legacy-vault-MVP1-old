@@ -4,7 +4,7 @@
   --bg: #f6f7fb;
   --surface: #ffffff;
   --text: #0f172a;
-  --muted: #64748b;
+  --muted: #556274; /* 5.5:1 on --bg, AA for small text */
   --border: #e2e8f0;
   --danger: #b91c1c;
   --danger-bg: #fef2f2;
@@ -35,11 +35,12 @@ code, .mono { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; }
 .topbar-inner { max-width: 1100px; margin: 0 auto; padding: 0.85rem 1.25rem; display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
 .brand { display: flex; align-items: center; gap: 0.6rem; color: #fff; text-decoration: none; font-weight: 700; font-size: 1.1rem; }
 .brand-mark { width: 30px; height: 30px; border-radius: 8px; background: var(--accent); display: grid; place-items: center; font-size: 0.95rem; }
-.brand small { display: block; font-weight: 400; opacity: 0.8; font-size: 0.75rem; }
+.brand small { display: block; font-weight: 400; font-size: 0.75rem; }
 .nav { display: flex; gap: 0.25rem; margin-left: auto; flex-wrap: wrap; align-items: center; }
 .nav a, .nav button { color: #fff; text-decoration: none; padding: 0.4rem 0.7rem; border-radius: 8px; font-size: 0.9rem; background: transparent; border: 0; cursor: pointer; font: inherit; }
-.nav a.active, .nav a:hover, .nav button:hover { background: rgb(255 255 255 / 0.15); }
-.mode-pill { font-size: 0.7rem; letter-spacing: 0.04em; text-transform: uppercase; background: rgb(255 255 255 / 0.18); padding: 0.15rem 0.5rem; border-radius: 999px; }
+/* Darken, not lighten, on the header: white text keeps its contrast on any dark tenant colour. */
+.nav a.active, .nav a:hover, .nav button:hover { background: rgb(0 0 0 / 0.22); }
+.mode-pill { font-size: 0.7rem; letter-spacing: 0.04em; text-transform: uppercase; background: rgb(0 0 0 / 0.25); padding: 0.15rem 0.5rem; border-radius: 999px; }
 main { max-width: 1100px; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; }
 .narrow { max-width: 520px; margin: 2rem auto; }
 .grid { display: grid; gap: 1rem; }
@@ -98,13 +99,22 @@ table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 th, td { text-align: left; padding: 0.55rem 0.6rem; border-bottom: 1px solid var(--border); vertical-align: top; }
 th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
 .table-wrap { overflow-x: auto; }
+.table-wrap:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+h1.h2 { font-size: 1.25rem; }
+h2.h3 { font-size: 1.05rem; }
 
 /* Assets */
 .asset { border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem 1rem; background: #fff; }
 .asset h3 { margin: 0; }
-.asset dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 0.75rem; margin: 0.5rem 0 0; font-size: 0.85rem; }
+.asset dl { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr); gap: 0.2rem 0.75rem; margin: 0.5rem 0 0; font-size: 0.85rem; }
 .asset dt { color: var(--muted); }
 .asset dd { margin: 0; word-break: break-word; }
+@media (max-width: 560px) {
+  /* Phones: label above value, so long labels can't squeeze the value into a sliver. */
+  .asset dl { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .asset dd { margin-bottom: 0.5rem; }
+}
 .category-head { display: flex; align-items: baseline; gap: 0.5rem; margin: 1.25rem 0 0.5rem; }
 
 /* Secrets / keys */
